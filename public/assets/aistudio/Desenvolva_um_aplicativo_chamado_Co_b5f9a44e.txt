@@ -1,0 +1,1395 @@
+Desenvolva um aplicativo chamado "Compra Certa", voltado para gestão inteligente de compras de supermercado, controle de estoque doméstico, planejamento de reposição e análise de preços.
+
+O objetivo principal é ajudar uma família a responder quatro perguntas:
+
+1. O que temos em casa?
+2. O que precisamos comprar?
+3. Quanto precisamos comprar?
+4. O preço encontrado no supermercado está bom?
+
+O aplicativo deverá ser funcional, intuitivo, moderno, com persistência real dos dados e preparado para utilização cotidiana em smartphones Android.
+
+Todo o aplicativo deverá estar em português brasileiro, com valores monetários em reais (R$), datas no formato DD/MM/AAAA e separador decimal por vírgula.
+
+Priorizar a praticidade e a redução de trabalho manual do usuário.
+
+══════════════════════════════════════
+1. ARQUITETURA E FUNCIONAMENTO OFFLINE
+══════════════════════════════════════
+
+Desenvolver utilizando:
+
+- React com TypeScript.
+- Tailwind CSS.
+- Lucide React para ícones.
+- Recharts para gráficos.
+- PWA instalável no celular.
+- IndexedDB com Dexie.js para armazenamento local.
+- Service Worker para funcionamento offline.
+- Firebase Authentication e Firestore para sincronização opcional.
+- Gemini API para interpretação de cupons fiscais.
+
+O funcionamento OFFLINE FIRST é um requisito fundamental.
+
+Alguns supermercados não possuem cobertura de internet. Portanto, o usuário deverá conseguir preparar suas compras em casa e utilizar o aplicativo normalmente dentro do supermercado sem conexão.
+
+O aplicativo deverá abrir mesmo após ser completamente fechado, sem internet, desde que tenha concluído a preparação inicial online.
+
+As seguintes funcionalidades deverão funcionar integralmente offline:
+
+- Consultar produtos cadastrados.
+- Consultar o estoque doméstico.
+- Visualizar imagens armazenadas localmente.
+- Criar e editar listas.
+- Gerar listas inteligentes.
+- Marcar produtos comprados.
+- Consultar histórico de preços.
+- Comparar preços.
+- Consultar previsão de consumo.
+- Registrar compras.
+- Corrigir estoque.
+- Calcular valores do carrinho.
+- Registrar fotografias de cupons para processamento posterior.
+- Ler códigos de barras de produtos cadastrados, quando o dispositivo permitir.
+
+Não exigir autenticação para utilizar funcionalidades locais.
+
+Quando a internet retornar, sincronizar automaticamente as alterações pendentes, tratando conflitos e evitando duplicações.
+
+Disponibilizar:
+
+- Indicador discreto de conexão.
+- Indicador de sincronização.
+- Data da última sincronização.
+- Quantidade de alterações pendentes.
+- Botão "Preparar para o mercado".
+
+O botão "Preparar para o mercado" deverá verificar e armazenar localmente os recursos necessários para utilização offline.
+
+Após a verificação, apresentar uma confirmação:
+
+"Tudo pronto! Você pode utilizar o aplicativo sem internet."
+
+Somente apresentar essa mensagem após confirmar a disponibilidade dos recursos essenciais.
+
+Não depender de fontes, ícones, scripts, imagens ou bibliotecas hospedadas externamente durante o uso offline.
+
+══════════════════════════════════════
+2. DESIGN E EXPERIÊNCIA DO USUÁRIO
+══════════════════════════════════════
+
+Criar uma interface moderna, elegante, minimalista e intuitiva, desenvolvida prioritariamente para smartphones.
+
+Identidade visual:
+
+- Verde esmeralda como cor principal.
+- Fundo branco ou cinza muito claro.
+- Cards com cantos arredondados.
+- Sombras suaves.
+- Ícones modernos.
+- Tipografia de fácil leitura.
+- Modo claro e escuro.
+- Animações suaves e discretas.
+- Botões grandes para utilização com uma mão.
+- Fotografias dos produtos.
+- Indicadores visuais de quantidade e preço.
+
+Utilizar as seguintes cores semânticas:
+
+- Verde: situação favorável.
+- Amarelo: atenção.
+- Vermelho: situação crítica.
+- Cinza: informação indisponível.
+- Azul: informação complementar.
+
+Utilizar também textos e ícones para que a interpretação não dependa exclusivamente das cores.
+
+Priorizar a utilização com o mínimo possível de cliques.
+
+Criar uma barra de navegação inferior fixa contendo cinco opções:
+
+1. Início.
+2. Lista.
+3. Comparar.
+4. Despensa.
+5. Histórico.
+
+Destacar o botão central de comparação de preços.
+
+As configurações deverão ser acessíveis pelo avatar ou pelo ícone localizado no canto superior direito.
+
+Evitar excesso de informações e elementos decorativos.
+
+Não criar uma interface com aparência de planilha ou sistema empresarial complexo.
+
+O aplicativo deverá transmitir a sensação de um produto comercial bem desenvolvido.
+
+══════════════════════════════════════
+3. TELA INICIAL
+══════════════════════════════════════
+
+Criar um dashboard com as informações mais relevantes para a família.
+
+Apresentar:
+
+- Saudação personalizada.
+- Valor gasto no mês.
+- Orçamento mensal disponível.
+- Barra de progresso do orçamento.
+- Economia estimada nas compras.
+- Valor estimado do estoque doméstico.
+- Quantidade de produtos próximos de acabar.
+- Quantidade de produtos esgotados.
+- Produtos próximos do vencimento.
+- Quantidade de itens na lista atual.
+- Estimativa de custo da próxima compra.
+
+Disponibilizar ações rápidas:
+
+- Gerar lista inteligente.
+- Iniciar compras.
+- Comparar preços.
+- Registrar cupom fiscal.
+- Conferir estoque.
+
+Criar uma seção chamada "Atenção na despensa", apresentando produtos que precisam de reposição por meio de pequenos cards com fotografia, nome e previsão de duração.
+
+Criar uma seção de sugestões inteligentes.
+
+Exemplos:
+
+"Seu leite provavelmente acabará em 3 dias."
+
+"Você costuma comprar café a cada 25 dias."
+
+"Você ainda possui arroz suficiente para aproximadamente 20 dias."
+
+"Existem 5 produtos abaixo do estoque mínimo."
+
+"Dois produtos vencerão nos próximos 7 dias."
+
+Todas as informações deverão ser calculadas utilizando dados reais do usuário.
+
+Exibir estados vazios amigáveis quando não houver informações suficientes.
+
+══════════════════════════════════════
+4. CADASTRO E CATÁLOGO DE PRODUTOS
+══════════════════════════════════════
+
+Cada produto poderá possuir:
+
+- Identificador único.
+- Nome.
+- Categoria.
+- Marca.
+- Código de barras.
+- Fotografia.
+- Descrição opcional.
+- Peso ou volume da embalagem.
+- Unidade de medida.
+- Quantidade por embalagem.
+- Local de armazenamento.
+- Quantidade em estoque.
+- Estoque mínimo.
+- Estoque ideal.
+- Estoque máximo opcional.
+- Consumo médio diário estimado.
+- Consumo médio mensal.
+- Método de controle de estoque.
+- Data da última compra.
+- Data da última conferência.
+- Data de validade.
+- Preço da última compra.
+- Preço médio histórico.
+- Menor preço registrado.
+- Maior preço registrado.
+- Supermercado onde foi comprado.
+- Produto favorito.
+- Participação na reposição automática.
+
+Não exigir o preenchimento de todos os campos para cadastrar um produto.
+
+Permitir cadastro rápido apenas com nome, unidade e quantidade.
+
+Disponibilizar opções para:
+
+- Fotografar o produto.
+- Selecionar imagem da galeria.
+- Ler código de barras.
+- Utilizar ícone padrão da categoria.
+- Editar informações posteriormente.
+
+Comprimir e armazenar as imagens localmente, garantindo sua disponibilidade offline.
+
+Permitir agrupar diferentes marcas e embalagens de um mesmo tipo de produto.
+
+Exemplo:
+
+Muçarela
+  - Fleuri 500 g.
+  - Piracanjuba 300 g.
+  - Muçarela vendida por kg.
+
+O estoque poderá ser visualizado de forma agrupada ou separado por marca e embalagem.
+
+Categorias iniciais:
+
+- Hortifruti.
+- Açougue.
+- Frios e laticínios.
+- Padaria.
+- Mercearia.
+- Bebidas.
+- Congelados.
+- Limpeza.
+- Higiene pessoal.
+- Bebê.
+- Utilidades domésticas.
+- Outros.
+
+Permitir criar, editar, excluir e reordenar categorias.
+
+══════════════════════════════════════
+5. DESPENSA VIRTUAL E ESTOQUE DA CASA
+══════════════════════════════════════
+
+Esta deverá ser uma das principais funcionalidades do aplicativo.
+
+Criar uma despensa virtual que permita ao usuário visualizar facilmente todos os produtos disponíveis em sua residência.
+
+A experiência deverá se assemelhar a um catálogo visual dos produtos existentes na casa.
+
+Na parte superior apresentar um painel com:
+
+- Total de produtos cadastrados.
+- Produtos com estoque suficiente.
+- Produtos com estoque baixo.
+- Produtos esgotados.
+- Produtos próximos do vencimento.
+- Valor estimado de todo o estoque.
+- Valor estimado para recompor o estoque ideal.
+
+Criar uma barra de pesquisa para localizar rapidamente qualquer produto.
+
+Permitir filtrar os produtos por local de armazenamento:
+
+- Todos.
+- Geladeira.
+- Freezer.
+- Armário da cozinha.
+- Despensa.
+- Área de serviço.
+- Banheiro.
+- Produtos do bebê.
+- Outros.
+
+Permitir ao usuário criar seus próprios locais de armazenamento.
+
+Disponibilizar filtros adicionais:
+
+- Todos os produtos.
+- Estoque suficiente.
+- Estoque baixo.
+- Esgotados.
+- Próximos do vencimento.
+- Produtos vencidos.
+- Produtos favoritos.
+- Produtos sem estoque confirmado.
+- Produtos adicionados à lista de compras.
+
+Permitir ordenação por:
+
+- Nome.
+- Categoria.
+- Quantidade restante.
+- Percentual de estoque.
+- Previsão de término.
+- Data de validade.
+- Valor em estoque.
+- Última atualização.
+
+══════════════════════════════════════
+6. MODOS DE VISUALIZAÇÃO DO ESTOQUE
+══════════════════════════════════════
+
+Disponibilizar dois modos de visualização, permitindo alternar entre eles por meio de um botão.
+
+MODO 1 — CARDS COM IMAGENS
+
+Este será o modo padrão.
+
+Apresentar os produtos em uma grade responsiva com duas colunas em smartphones.
+
+Cada card deverá conter:
+
+- Fotografia do produto.
+- Nome.
+- Marca, quando disponível.
+- Quantidade restante.
+- Quantidade ideal.
+- Barra horizontal de estoque.
+- Percentual restante.
+- Previsão de duração em dias.
+- Indicador de validade.
+- Botão rápido para adicionar à lista de compras.
+- Botões de adicionar e retirar quantidade.
+
+Exemplo de conteúdo de um card:
+
+Imagem do leite
+
+Leite integral
+
+7 L de 12 L
+
+Barra de estoque em 58%
+
+Duração estimada: 7 dias
+
+Botões: menos, mais e carrinho.
+
+Exemplo de outro card:
+
+Imagem da muçarela
+
+Muçarela Fleuri
+
+300 g de 1 kg
+
+Barra de estoque em 30%
+
+Duração estimada: 3 dias
+
+Botões: menos, mais e carrinho.
+
+As barras deverão representar a relação entre a quantidade atual e o estoque ideal.
+
+Utilizar inicialmente os seguintes limites, personalizáveis pelo usuário:
+
+- Acima de 40%: verde.
+- Entre 15% e 40%: amarelo.
+- Abaixo de 15%: vermelho.
+- Estoque zerado: produto esgotado.
+- Informação insuficiente: cinza.
+
+Quando o estoque estiver abaixo do mínimo configurado, destacar o alerta independentemente do percentual.
+
+Permitir quantidades acima de 100% do estoque ideal, apresentando o excedente corretamente.
+
+MODO 2 — LISTA COMPACTA
+
+Apresentar mais produtos simultaneamente na tela.
+
+Cada linha deverá conter:
+
+- Miniatura do produto.
+- Nome.
+- Quantidade restante.
+- Barra de estoque compacta.
+- Duração estimada.
+- Botão rápido para reposição.
+
+Permitir agrupar produtos por categoria ou local de armazenamento.
+
+Salvar a preferência de visualização do usuário.
+
+══════════════════════════════════════
+7. TELA DETALHADA DO PRODUTO
+══════════════════════════════════════
+
+Ao tocar em um produto, abrir uma tela detalhada contendo:
+
+- Fotografia ampliada.
+- Nome.
+- Marca.
+- Categoria.
+- Local de armazenamento.
+- Estoque atual.
+- Estoque mínimo.
+- Estoque ideal.
+- Percentual disponível.
+- Consumo médio diário.
+- Consumo médio mensal.
+- Previsão de término.
+- Data da última compra.
+- Data da última conferência.
+- Data de validade.
+- Último preço pago.
+- Preço médio.
+- Menor preço registrado.
+- Valor estimado do estoque restante.
+- Histórico de movimentações.
+- Gráfico de evolução do estoque.
+- Gráfico de evolução dos preços.
+
+Exemplo:
+
+Produto: Muçarela Fleuri.
+Estoque estimado: 300 g.
+Estoque ideal: 1 kg.
+Estoque mínimo: 200 g.
+Consumo médio diário: 100 g.
+Consumo médio mensal: 3 kg.
+Último preço pago: R$ 36,90/kg.
+Valor estimado em estoque: R$ 11,07.
+Duração estimada: 3 dias.
+
+Disponibilizar ações rápidas:
+
+- Adicionar estoque.
+- Registrar consumo.
+- Corrigir quantidade.
+- Marcar como acabou.
+- Adicionar à lista.
+- Comparar preços.
+- Registrar validade.
+- Registrar perda ou descarte.
+- Transferir para outro local.
+- Editar produto.
+
+Permitir desfazer movimentações recentes.
+
+══════════════════════════════════════
+8. MÉTODOS DE CONTROLE DE ESTOQUE
+══════════════════════════════════════
+
+Permitir configurar individualmente como cada produto será controlado.
+
+MÉTODO 1 — CONSUMO AUTOMÁTICO
+
+O aplicativo estima o consumo com base no histórico de compras e conferências.
+
+Indicado para:
+
+- Leite.
+- Café.
+- Arroz.
+- Feijão.
+- Açúcar.
+- Farinha.
+- Fraldas.
+
+O estoque estimado deverá diminuir automaticamente conforme os dias decorridos.
+
+MÉTODO 2 — CONTROLE MANUAL
+
+O usuário informa as entradas e saídas por meio de botões rápidos.
+
+Indicado para:
+
+- Ovos.
+- Refrigerantes.
+- Sabonetes.
+- Produtos congelados.
+- Embalagens individuais.
+
+MÉTODO 3 — CONTROLE POR PORCENTAGEM
+
+Permitir informar aproximadamente quanto resta de um produto utilizando um controle deslizante ou botões rápidos:
+
+- Cheio: 100%.
+- Três quartos: 75%.
+- Metade: 50%.
+- Um quarto: 25%.
+- Acabando: 10%.
+- Vazio: 0%.
+
+Indicado para:
+
+- Óleo.
+- Detergente.
+- Shampoo.
+- Amaciante.
+- Sabão líquido.
+- Produtos de limpeza.
+
+Sempre considerar a capacidade da embalagem e a quantidade de embalagens fechadas.
+
+MÉTODO 4 — DISPONÍVEL OU ESGOTADO
+
+Controle simplificado com apenas dois estados:
+
+- Tenho em casa.
+- Acabou.
+
+Indicado para:
+
+- Temperos.
+- Vinagre.
+- Sal.
+- Produtos de utilização irregular.
+
+Permitir alterar o método de controle a qualquer momento.
+
+══════════════════════════════════════
+9. PREVISÃO INTELIGENTE DE CONSUMO
+══════════════════════════════════════
+
+Criar um sistema de previsão de estoque baseado no histórico de compras e nas correções realizadas pelo usuário.
+
+O objetivo é evitar a necessidade de registrar manualmente o consumo todos os dias.
+
+Estimar o consumo médio considerando:
+
+- Quantidade comprada.
+- Intervalo entre compras.
+- Histórico de reposições.
+- Estoque remanescente.
+- Conferências realizadas.
+- Perdas e descartes.
+- Alterações no padrão de consumo.
+
+Utilizar preferencialmente médias móveis ponderadas, dando maior relevância aos períodos mais recentes.
+
+Exemplo:
+
+Se o usuário costuma comprar 12 litros de leite a cada 12 dias, estimar inicialmente um consumo de aproximadamente 1 litro por dia.
+
+Após 8 dias, apresentar estoque estimado de 4 litros.
+
+Se realizar uma nova compra de 12 litros quando ainda possui 4 litros, atualizar o saldo para 16 litros.
+
+Nunca zerar automaticamente o estoque anterior quando ocorrer uma nova compra.
+
+Calcular o consumo estimado a partir da última posição confiável de estoque, evitando descontar o mesmo período mais de uma vez.
+
+Diferenciar claramente:
+
+- Estoque confirmado.
+- Estoque estimado.
+- Estoque desconhecido.
+
+Apresentar o nível de confiança das estimativas:
+
+- Alto.
+- Médio.
+- Baixo.
+- Dados insuficientes.
+
+Permitir que o usuário informe um consumo médio inicial para produtos novos.
+
+Disponibilizar botões rápidos:
+
+- Acabou antes do previsto.
+- Ainda tenho.
+- Corrigir quantidade.
+- Confirmar estimativa.
+- Não monitorar este produto.
+
+Utilizar as correções para melhorar previsões futuras.
+
+Não inventar consumo quando não houver dados suficientes.
+
+══════════════════════════════════════
+10. CONFERÊNCIA RÁPIDA DA DESPENSA
+══════════════════════════════════════
+
+Criar uma funcionalidade chamada "Conferir despensa".
+
+O objetivo é permitir que o usuário percorra a casa antes de ir ao supermercado e atualize rapidamente o estoque.
+
+Permitir selecionar um local de armazenamento.
+
+Exemplo:
+
+- Geladeira.
+- Freezer.
+- Armário.
+- Área de serviço.
+
+Apresentar os produtos sequencialmente com:
+
+- Fotografia grande.
+- Nome do produto.
+- Estoque estimado.
+- Quantidade ideal.
+- Botões rápidos para confirmação e correção.
+
+Disponibilizar ações:
+
+- Quantidade correta.
+- Tenho mais.
+- Tenho menos.
+- Acabou.
+- Adicionar à lista.
+- Pular produto.
+
+Para produtos controlados por porcentagem, apresentar os botões de 100%, 75%, 50%, 25%, 10% e 0%.
+
+Exibir uma barra de progresso da conferência.
+
+Permitir interromper e retomar posteriormente.
+
+Ao finalizar, apresentar:
+
+- Produtos conferidos.
+- Produtos corrigidos.
+- Produtos esgotados.
+- Produtos abaixo do mínimo.
+- Sugestão de reposição.
+- Custo estimado da reposição.
+
+Disponibilizar um botão "Gerar lista de reposição".
+
+══════════════════════════════════════
+11. CONTROLE DE VALIDADE
+══════════════════════════════════════
+
+Permitir cadastrar diferentes lotes do mesmo produto com datas de validade distintas.
+
+Exemplo:
+
+Leite integral:
+
+- 4 unidades vencendo em 10/01.
+- 8 unidades vencendo em 25/01.
+
+Apresentar o estoque total de 12 unidades, mantendo os lotes individualizados.
+
+Priorizar o consumo dos produtos com vencimento mais próximo.
+
+Criar alertas configuráveis para:
+
+- Vencimento em 30 dias.
+- Vencimento em 15 dias.
+- Vencimento em 7 dias.
+- Vencimento em 3 dias.
+- Produto vencido.
+
+Criar uma seção chamada "Consumir primeiro".
+
+Permitir registrar produtos descartados e calcular o valor estimado das perdas.
+
+Produtos vencidos deverão ser destacados e excluídos da quantidade disponível para planejamento de consumo até conferência do usuário.
+
+O preenchimento da validade deverá ser opcional.
+
+══════════════════════════════════════
+12. GERAÇÃO INTELIGENTE DE LISTAS
+══════════════════════════════════════
+
+Permitir gerar listas utilizando três estratégias.
+
+ESTRATÉGIA 1 — COMPRAR PARA UM PERÍODO
+
+Permitir selecionar:
+
+- 7 dias.
+- 15 dias.
+- 30 dias.
+- Período personalizado.
+
+Calcular:
+
+Quantidade necessária =
+(consumo médio diário × período desejado)
++ estoque de segurança
+- estoque atual disponível.
+
+ESTRATÉGIA 2 — REPOR ESTOQUE IDEAL
+
+Calcular:
+
+Quantidade necessária =
+estoque ideal - estoque atual disponível.
+
+Exemplo:
+
+Estoque ideal de leite: 12 litros.
+Estoque atual: 4 litros.
+Sugestão: comprar 8 litros.
+
+ESTRATÉGIA 3 — REPOR PRODUTOS EM FALTA
+
+Selecionar apenas produtos:
+
+- Esgotados.
+- Abaixo do estoque mínimo.
+- Próximos de acabar.
+
+Não sugerir quantidades negativas.
+
+Arredondar para embalagens disponíveis quando aplicável.
+
+Considerar produtos de diferentes tamanhos de embalagem.
+
+Antes de gerar a lista definitiva, permitir revisar as sugestões e alterar as quantidades.
+
+Apresentar o motivo de cada sugestão.
+
+Exemplo:
+
+"Comprar 8 litros de leite para completar o estoque ideal de 12 litros."
+
+Apresentar o custo estimado de cada produto e da lista completa.
+
+Permitir também:
+
+- Criar lista manualmente.
+- Reutilizar uma lista anterior.
+- Duplicar listas.
+- Adicionar produtos favoritos.
+- Colar uma lista recebida pelo WhatsApp.
+- Interpretar listas com emojis, marcadores e quantidades.
+- Compartilhar a lista em formato de texto.
+- Criar múltiplas listas.
+
+Organizar automaticamente os produtos por categoria.
+
+Evitar duplicar produtos que já estejam na lista.
+
+══════════════════════════════════════
+13. MODO SUPERMERCADO
+══════════════════════════════════════
+
+Criar uma tela específica para utilização durante as compras, otimizada para rapidez e funcionamento offline.
+
+Na parte superior apresentar:
+
+- Nome do supermercado.
+- Quantidade de itens comprados.
+- Quantidade de itens pendentes.
+- Barra de progresso.
+- Valor confirmado do carrinho.
+- Valor estimado dos itens sem preço informado.
+- Valor estimado dos itens restantes.
+- Total previsto da compra.
+- Orçamento disponível.
+
+Cada produto deverá ser apresentado em um card compacto contendo:
+
+- Caixa de seleção grande.
+- Miniatura do produto.
+- Nome.
+- Quantidade desejada.
+- Unidade de medida.
+- Quantidade disponível em casa.
+- Último preço pago.
+- Referência de preço barato, normal e caro.
+- Botão rápido para comparar embalagens.
+
+Exemplo de conteúdo:
+
+LEITE INTEGRAL
+
+Comprar: 12 unidades.
+Em casa: 2 unidades.
+Último preço: R$ 5,19.
+
+Verde: até R$ 4,80.
+Amarelo: de R$ 4,81 até R$ 5,30.
+Vermelho: acima de R$ 5,30.
+
+O usuário deverá conseguir marcar o produto como comprado sem precisar informar o preço.
+
+Permitir informar o preço opcionalmente para atualizar o valor real do carrinho.
+
+Quando o preço não for informado, utilizar uma estimativa identificada visualmente.
+
+Permitir:
+
+- Alterar quantidades rapidamente.
+- Adicionar produtos durante a compra.
+- Desmarcar produtos.
+- Marcar produtos indisponíveis.
+- Ocultar produtos já comprados.
+- Consultar o estoque da casa.
+- Reordenar categorias conforme os corredores.
+- Manter a tela ligada quando o dispositivo permitir.
+- Retomar uma compra interrompida.
+
+Ao finalizar, permitir manter produtos não encontrados na próxima lista.
+
+Atualizar o estoque doméstico com os produtos efetivamente adquiridos.
+
+Não registrar preços estimados como preços reais no histórico.
+
+══════════════════════════════════════
+14. COMPARADOR INTELIGENTE DE PREÇOS
+══════════════════════════════════════
+
+Esta é uma das principais funcionalidades do aplicativo.
+
+Criar um comparador independente do cadastro de produtos, acessível com apenas um toque durante a compra.
+
+O comparador deve funcionar integralmente offline.
+
+Inicialmente apresentar dois produtos, A e B, permitindo adicionar mais opções.
+
+Cada produto deverá possuir:
+
+- Nome opcional.
+- Preço total.
+- Quantidade de embalagens.
+- Peso, volume ou quantidade por embalagem.
+- Unidade de medida.
+
+Unidades disponíveis:
+
+- Grama.
+- Quilograma.
+- Mililitro.
+- Litro.
+- Unidade.
+- Metro.
+- Centímetro.
+- Rolo.
+- Dúzia.
+
+Realizar automaticamente as conversões entre unidades compatíveis.
+
+Permitir comparar:
+
+- Produtos por kg.
+- Produtos por litro.
+- Produtos por unidade.
+- Produtos por metro.
+- Produtos por 100 g.
+- Produtos por 100 ml.
+- Pacotes com múltiplas embalagens.
+
+Impedir comparações entre unidades incompatíveis.
+
+Utilizar teclado numérico nos campos de entrada.
+
+Atualizar os resultados automaticamente enquanto o usuário digita, sem necessidade de clicar em calcular.
+
+O usuário deve conseguir realizar uma comparação simples digitando apenas quatro números.
+
+EXEMPLO OBRIGATÓRIO 1
+
+Produto A:
+300 g de muçarela por R$ 10,00.
+
+Produto B:
+500 g de muçarela por R$ 12,00.
+
+Resultado esperado:
+
+Produto A: R$ 33,33/kg.
+Produto B: R$ 24,00/kg.
+
+Produto B é 28% mais barato por kg.
+
+Economia de R$ 9,33 por kg.
+
+Economia proporcional de R$ 4,67 em 500 g.
+
+A embalagem de 300 g precisaria custar R$ 7,20 para empatar com a de 500 g.
+
+EXEMPLO OBRIGATÓRIO 2
+
+Papel higiênico A:
+12 rolos de 30 metros por R$ 19,90.
+
+Papel higiênico B:
+16 rolos de 20 metros por R$ 18,90.
+
+Calcular o preço por metro considerando a metragem total de cada pacote.
+
+Produto A: aproximadamente R$ 0,0553/m.
+Produto B: aproximadamente R$ 0,0591/m.
+
+Produto A possui o menor preço por metro.
+
+EXEMPLO OBRIGATÓRIO 3
+
+Fraldas A:
+48 unidades por R$ 59,90.
+
+Fraldas B:
+72 unidades por R$ 84,90.
+
+Calcular o preço por fralda.
+
+Produto A: aproximadamente R$ 1,248 por unidade.
+Produto B: aproximadamente R$ 1,179 por unidade.
+
+EXEMPLO OBRIGATÓRIO 4
+
+Refrigerante A:
+6 garrafas de 2 litros por R$ 54,00.
+
+Refrigerante B:
+4 garrafas de 2,5 litros por R$ 42,00.
+
+Calcular o preço por litro considerando o volume total.
+
+Apresentar:
+
+- Melhor opção destacada em verde.
+- Ranking das opções.
+- Preço equivalente por unidade de referência.
+- Diferença percentual.
+- Economia proporcional em reais.
+- Preço necessário para as demais opções empatarem com a melhor.
+
+Utilizar precisão completa nos cálculos internos e arredondar somente na apresentação.
+
+Para preços unitários muito pequenos, exibir mais casas decimais.
+
+Quando os preços forem equivalentes, apresentar empate.
+
+Disponibilizar botões:
+
+- Adicionar opção.
+- Limpar comparação.
+- Adicionar vencedor ao carrinho.
+- Consultar histórico de preços.
+
+Quando o comparador for aberto a partir de um produto da lista, preencher automaticamente as unidades e informações disponíveis.
+
+══════════════════════════════════════
+15. HISTÓRICO E ANÁLISE DE PREÇOS
+══════════════════════════════════════
+
+Registrar o histórico de preços reais de cada produto.
+
+Normalizar os preços por kg, litro, metro ou unidade para permitir comparações entre diferentes embalagens.
+
+Disponibilizar filtros:
+
+- Últimos 30 dias.
+- Últimos 90 dias.
+- Últimos 180 dias.
+- Último ano.
+- Todo o histórico.
+- Supermercado.
+- Marca.
+
+Apresentar:
+
+- Último preço pago.
+- Menor preço.
+- Maior preço.
+- Preço médio.
+- Mediana dos preços.
+- Evolução dos preços em gráfico.
+- Mercado com menor preço registrado.
+- Data de cada registro.
+- Variação percentual de preço.
+
+Utilizar inicialmente a mediana dos últimos 90 dias como referência para classificação.
+
+- Verde: preço pelo menos 10% abaixo da mediana.
+- Amarelo: preço dentro da faixa intermediária.
+- Vermelho: preço pelo menos 10% acima da mediana.
+
+Permitir personalizar esses percentuais.
+
+Calcular automaticamente e apresentar os limites de preço para cada produto.
+
+Exemplo:
+
+Muçarela:
+
+- Barato: até R$ 36,00/kg.
+- Normal: acima de R$ 36,00 e abaixo de R$ 44,00/kg.
+- Caro: a partir de R$ 44,00/kg.
+
+Quando houver poucos registros, informar que a referência possui baixa confiança.
+
+Quando não houver histórico, mostrar "Sem referência de preço".
+
+Não apresentar preços históricos como ofertas atuais.
+
+Permitir registrar manualmente preços encontrados no supermercado, mesmo quando o produto não for comprado.
+
+Diferenciar preço observado de preço efetivamente pago.
+
+══════════════════════════════════════
+16. COMPARAÇÃO ENTRE SUPERMERCADOS
+══════════════════════════════════════
+
+Criar uma funcionalidade para comparar o custo estimado da lista de compras entre supermercados utilizando o histórico armazenado.
+
+Exemplo:
+
+Lista com 35 produtos.
+
+Supermercado A: R$ 652,30.
+Supermercado B: R$ 618,90.
+Supermercado C: R$ 679,50.
+
+Apresentar:
+
+- Supermercado com menor custo estimado.
+- Economia potencial.
+- Quantidade de produtos com preços conhecidos.
+- Produtos sem referência de preço.
+- Data da última atualização.
+- Cobertura percentual dos preços.
+
+Utilizar períodos e produtos equivalentes para comparações justas.
+
+Não considerar produtos sem preço como valor zero.
+
+Possibilitar a comparação de uma cesta comum entre mercados.
+
+Permitir visualizar onde cada produto foi encontrado mais barato.
+
+Deixar preparada uma arquitetura para futuras integrações com fontes externas de preços, sem simular dados ou integrações inexistentes.
+
+══════════════════════════════════════
+17. INTELIGÊNCIA DE COMPRA
+══════════════════════════════════════
+
+Cruzar os dados de estoque, consumo e histórico de preços para fornecer recomendações.
+
+Estoque baixo e preço barato:
+Sugerir compra e possível reposição antecipada.
+
+Estoque baixo e preço caro:
+Sugerir comprar apenas o necessário.
+
+Estoque alto e preço barato:
+Avaliar se vale a pena antecipar a compra.
+
+Estoque alto e preço caro:
+Sugerir adiar a compra.
+
+Considerar:
+
+- Validade.
+- Capacidade de armazenamento.
+- Consumo médio.
+- Estoque disponível.
+- Orçamento.
+- Preço histórico.
+
+Apresentar recomendações curtas e objetivas.
+
+Exemplos:
+
+"Preço 18% abaixo da sua média. Você possui estoque estimado para apenas 3 dias."
+
+"Você já possui esse produto em casa para aproximadamente 30 dias."
+
+"Seu estoque está baixo, mas o preço está 20% acima do habitual. Considere comprar uma quantidade menor."
+
+"Essa embalagem possui menor preço por kg, mas excede sua necessidade estimada."
+
+Essas recomendações deverão funcionar offline utilizando cálculos locais.
+
+══════════════════════════════════════
+18. REGISTRO DE CUPOM FISCAL
+══════════════════════════════════════
+
+Permitir registrar compras por:
+
+- Fotografia do cupom fiscal.
+- Importação de imagem.
+- Leitura do QR Code da NFC-e.
+- Digitação manual.
+
+Utilizar Gemini para interpretação das imagens quando houver conexão com a internet.
+
+Extrair, quando disponíveis:
+
+- Nome do supermercado.
+- CNPJ.
+- Chave de acesso.
+- Data da compra.
+- Nome dos produtos.
+- Quantidades.
+- Unidades de medida.
+- Preços unitários.
+- Descontos.
+- Preços totais.
+- Valor total da compra.
+
+Permitir fotografar cupons compridos em várias partes e combinar os resultados sem duplicar produtos.
+
+Quando estiver offline, salvar as imagens localmente para processamento posterior.
+
+Sempre apresentar uma tela de revisão antes de confirmar os dados extraídos.
+
+Permitir associar nomes abreviados do cupom aos produtos cadastrados.
+
+Exemplo:
+
+"MUSS FLEURI KG" deverá poder ser associado ao produto "Muçarela Fleuri".
+
+Memorizar associações confirmadas para facilitar compras futuras.
+
+Verificar se a soma dos itens corresponde ao total do cupom.
+
+Destacar informações com baixa confiança de reconhecimento.
+
+Evitar importar a mesma nota fiscal mais de uma vez.
+
+Ao confirmar a importação:
+
+- Atualizar o histórico de preços.
+- Atualizar o estoque doméstico.
+- Atualizar os gastos mensais.
+- Atualizar o histórico de consumo.
+- Conciliar os itens com a lista utilizada.
+- Evitar contabilizar duas vezes os produtos já registrados no carrinho.
+- Permitir definir o local de armazenamento de produtos novos.
+
+A leitura do QR Code deverá respeitar a disponibilidade de integração com os portais fiscais.
+
+Caso não seja possível obter os dados automaticamente, oferecer a importação por fotografia.
+
+Não simular integrações inexistentes.
+
+══════════════════════════════════════
+19. CONTROLE FINANCEIRO
+══════════════════════════════════════
+
+Permitir configurar um orçamento mensal para supermercado.
+
+Apresentar:
+
+- Total gasto no mês.
+- Saldo disponível.
+- Gastos por categoria.
+- Gastos por supermercado.
+- Comparação com meses anteriores.
+- Evolução mensal dos gastos.
+- Produtos que mais impactam o orçamento.
+- Economia estimada em relação aos preços históricos.
+- Valor total estimado do estoque doméstico.
+- Custo para recompor o estoque ideal.
+- Valor estimado de produtos descartados.
+
+Calcular o valor do estoque utilizando preferencialmente o custo médio ponderado das aquisições.
+
+Calcular o custo de reposição utilizando referências recentes de preço.
+
+Diferenciar o valor de aquisição do custo de reposição.
+
+Criar gráficos simples e interativos.
+
+Permitir consultar compras anteriores com todos os produtos e seus respectivos valores.
+
+══════════════════════════════════════
+20. COMPARTILHAMENTO FAMILIAR
+══════════════════════════════════════
+
+Permitir criar um grupo familiar e compartilhar:
+
+- Lista de compras.
+- Estoque doméstico.
+- Histórico de preços.
+- Cadastro de produtos.
+- Orçamento.
+- Locais de armazenamento.
+
+Permitir atribuir produtos a diferentes integrantes da família.
+
+Exemplo:
+
+- Minha parte.
+- Parte da minha esposa.
+- Todos os produtos.
+
+Permitir dividir uma lista automaticamente por categoria ou manualmente.
+
+Quando ambos estiverem conectados, sincronizar as alterações em tempo real.
+
+Quando estiverem offline, armazenar as alterações individualmente e conciliá-las quando a conexão retornar.
+
+Preservar alterações independentes e apresentar conflitos relevantes para revisão.
+
+Evitar duplicação de movimentações de estoque e compras.
+
+══════════════════════════════════════
+21. CONFIGURAÇÕES, BACKUP E SEGURANÇA
+══════════════════════════════════════
+
+Disponibilizar:
+
+- Gerenciamento de supermercados.
+- Gerenciamento de categorias.
+- Gerenciamento de locais de armazenamento.
+- Cadastro de integrantes da família.
+- Configuração de orçamento.
+- Configuração dos limites de preços.
+- Configuração dos limites de estoque.
+- Configuração do estoque de segurança.
+- Configuração de alertas de validade.
+- Preferências de visualização.
+- Modo claro e escuro.
+- Exportação de dados em JSON e CSV.
+- Importação de backup.
+- Backup manual e automático quando configurado.
+- Exclusão de dados com confirmação.
+- Gerenciamento das imagens de cupons.
+- Indicador de espaço ocupado no dispositivo.
+
+Proteger os dados de cada grupo familiar.
+
+Nunca expor a chave da API do Gemini no código do navegador.
+
+Utilizar um backend seguro para chamadas de inteligência artificial.
+
+Configurar regras de acesso adequadas no Firebase.
+
+Solicitar armazenamento persistente no navegador quando disponível.
+
+Avisar o usuário sobre a importância do backup e os riscos de perda de dados ao limpar o armazenamento do navegador.
+
+══════════════════════════════════════
+22. ESTRUTURA E INTEGRIDADE DOS DADOS
+══════════════════════════════════════
+
+Organizar o banco de dados com entidades separadas para:
+
+- Usuários.
+- Famílias.
+- Produtos.
+- Marcas.
+- Categorias.
+- Embalagens.
+- Locais de armazenamento.
+- Lotes.
+- Movimentações de estoque.
+- Conferências de estoque.
+- Supermercados.
+- Listas de compras.
+- Itens das listas.
+- Compras realizadas.
+- Itens das compras.
+- Histórico de preços.
+- Cupons fiscais.
+- Orçamentos.
+- Configurações.
+- Operações pendentes de sincronização.
+
+Registrar movimentações de estoque com:
+
+- Identificador único.
+- Produto.
+- Data e hora.
+- Quantidade.
+- Unidade de medida.
+- Tipo de movimentação.
+- Origem.
+- Usuário responsável.
+
+Tipos de movimentação:
+
+- Compra.
+- Consumo.
+- Correção.
+- Descarte.
+- Transferência.
+- Estoque inicial.
+- Estorno.
+
+As movimentações deverão permitir auditoria, correção e recálculo de saldo.
+
+Separar movimentações confirmadas das projeções de consumo automático.
+
+Utilizar identificadores únicos e operações idempotentes para evitar duplicação durante sincronizações.
+
+Armazenar valores monetários com precisão adequada e utilizar unidades de medida padronizadas internamente.
+
+══════════════════════════════════════
+23. REQUISITOS DE ENTREGA
+══════════════════════════════════════
+
+Entregar uma aplicação funcional e navegável.
+
+Todos os botões devem possuir funcionalidades reais.
+
+Não utilizar dados fictícios na experiência normal do usuário.
+
+Disponibilizar opcionalmente um modo de demonstração separado dos dados reais.
+
+Criar estados vazios, mensagens de erro, validações e confirmações de ações importantes.
+
+Garantir que os dados permaneçam salvos após atualizar ou fechar o aplicativo, dentro dos limites do armazenamento do dispositivo.
+
+Garantir boa experiência em smartphones Android e telas pequenas.
+
+Implementar testes para verificar:
+
+- Conversão de unidades.
+- Comparação de preços.
+- Cálculo de economia.
+- Cadastro de produtos.
+- Armazenamento de imagens.
+- Movimentações de estoque.
+- Controle por porcentagem.
+- Previsão de consumo.
+- Conferência da despensa.
+- Controle de validade.
+- Geração de listas.
+- Persistência dos dados.
+- Funcionamento sem internet.
+- Importação duplicada de cupons.
+- Conciliação de compras.
+- Sincronização após reconexão.
+
+Testar especialmente a abertura do aplicativo em modo avião após a instalação e preparação inicial.
+
+══════════════════════════════════════
+24. ORDEM DE DESENVOLVIMENTO
+══════════════════════════════════════
+
+Desenvolver o projeto de forma modular, seguindo a seguinte ordem.
+
+ETAPA 1 — FUNCIONALIDADES ESSENCIAIS
+
+- Interface completa.
+- Navegação.
+- Banco de dados local.
+- Cadastro de produtos.
+- Despensa virtual com imagens.
+- Controle manual de estoque.
+- Lista de compras.
+- Modo supermercado.
+- Comparador de preços.
+- Funcionamento offline.
+- Instalação como PWA.
+
+ETAPA 2 — INTELIGÊNCIA LOCAL
+
+- Histórico de preços.
+- Gráficos.
+- Previsão de consumo.
+- Geração automática de listas.
+- Conferência rápida da despensa.
+- Controle de validade.
+- Recomendações de compra.
+- Comparação entre supermercados.
+- Controle financeiro.
+
+ETAPA 3 — AUTOMAÇÃO
+
+- Importação de cupons fiscais.
+- Reconhecimento de imagens com Gemini.
+- Leitura de códigos de barras.
+- Associação inteligente de produtos.
+- Atualização automática do estoque.
+
+ETAPA 4 — NUVEM E COMPARTILHAMENTO
+
+- Autenticação.
+- Grupos familiares.
+- Compartilhamento de listas.
+- Sincronização entre dispositivos.
+- Backup em nuvem.
+
+Comece implementando as funcionalidades locais sem depender da configuração de serviços externos.
+
+Não interrompa o funcionamento das etapas anteriores ao implementar novas funcionalidades.
+
+Caso alguma integração dependa de credenciais externas, mantenha as funcionalidades locais operacionais e explique como configurar a integração posteriormente.
+
+Ao finalizar, explique como instalar o aplicativo no Android, configurar os serviços externos e testar o funcionamento offline.
+
+IMPORTANTE:
+
+Implemente o aplicativo diretamente.
+
+Não entregue apenas uma descrição, planejamento ou protótipo visual.
+
+Crie os componentes, telas, banco de dados, funções de cálculo, persistência e interações necessárias.
+
+Não crie botões meramente decorativos.
+
+Priorize um aplicativo realmente utilizável no cotidiano de uma família.
