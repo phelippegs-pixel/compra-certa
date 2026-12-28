@@ -25,7 +25,6 @@ import {
 } from 'recharts';
 import {
   addPriceRecord,
-  addToShoppingList,
   db,
   recordStockMovement,
   reverseStockMovement,
@@ -57,6 +56,8 @@ import type {
   Supermarket,
 } from '../types/domain.ts';
 import { ProductThumbnail } from './CategoryVisuals.tsx';
+import { PackageCounter } from './PackageCounter.tsx';
+import { completeRestock, confirmAvailableStock } from './pantryActions.ts';
 import { ModalShell, PriceTierText, StockProgressBar } from './UIComponents.tsx';
 
 const MOV_LABELS: Record<MovementType, string> = {
@@ -75,8 +76,6 @@ const CONFIDENCE_LABELS = {
   low: 'Baixa',
   insufficient: 'Dados insuficientes',
 };
-
-const PCT_STEPS = [100, 75, 50, 25, 10, 0];
 
 export function ProductDetailView({
   product,
@@ -175,55 +174,26 @@ export function ProductDetailView({
   };
 
   const handleAddToList = async () => {
-    const qty = summary.restockNeededQty > 0 ? summary.restockNeededQty : product.packageSize || 1;
-    await addToShoppingList({
-      listId: settings.activeListId || 'list_principal',
-      product,
-      quantity: Math.max(0.5, Number(qty.toFixed(2))),
-      reason: 'Adicionado pela tela do produto',
-    });
-    onToast(`${product.name} adicionado à lista de compras.`);
+    const targetQty = summary.restockNeededQty || product.packageSize || 1;
+    const count = await completeRestock(settings.activeListId || 'list_principal', [{
+      product, targetQty, reason: 'Adicionado pela tela do produto',
+    }]);
+    onToast(count ? 'Lista atualizada.' : 'A lista já cobre o necessário.');
   };
 
-  const handleMarkEmpty = async () => {
-    await recordStockMovement({
-      productId: product.id,
-      quantityDelta: -product.currentStock,
-      setAbsoluteStock: 0,
-      type: 'correction',
-      source: 'Acabou antes do previsto',
-      markChecked: true,
-    });
-    onToast('Estoque zerado e registrado para calibrar previsões.');
+  const handleCount = async (qty: number, reason: string) => {
+    try {
+      await confirmAvailableStock(product, summary, qty, reason);
+      onToast(`Disponível agora: ${formatQty(qty, product.unit)}.`);
+    } catch {
+      onToast('Não foi possível confirmar a quantidade. Tente de novo.', 'error');
+    }
   };
 
-  const handlePercentageSet = async (pct: number) => {
-    const pack = product.packageSize > 0 ? product.packageSize : 1;
-    const closed = product.closedPackagesCount ?? 0;
-    const newStock = Number((closed * pack + (pack * pct) / 100).toFixed(2));
-    await recordStockMovement({
-      productId: product.id,
-      quantityDelta: newStock - product.currentStock,
-      setAbsoluteStock: newStock,
-      type: 'correction',
-      source: `Controle por porcentagem (${pct}%)`,
-      markChecked: true,
-    });
-    await db.products.update(product.id, { percentageLevel: pct });
-    onToast(`Nível ajustado para ${pct}%.`);
-  };
+  const handleMarkEmpty = () => handleCount(0, 'Acabou antes do previsto');
 
-  const handleBinarySet = async (hasIt: boolean) => {
-    await recordStockMovement({
-      productId: product.id,
-      quantityDelta: hasIt ? 1 - product.currentStock : -product.currentStock,
-      setAbsoluteStock: hasIt ? Math.max(1, product.idealStock || 1) : 0,
-      type: 'correction',
-      source: hasIt ? 'Tenho em casa' : 'Acabou',
-      markChecked: true,
-    });
-    onToast(hasIt ? 'Marcado como disponível em casa.' : 'Marcado como esgotado.');
-  };
+  const handleBinarySet = (hasIt: boolean) =>
+    handleCount(hasIt ? Math.max(1, product.idealStock || 1) : 0, hasIt ? 'Tenho em casa' : 'Acabou');
 
   const handleModalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -249,14 +219,11 @@ export function ProductDetailView({
       });
       onToast(`Consumo de ${formatQty(qty, product.unit)} registrado.`);
     } else if (actionModal === 'correct' && qty >= 0) {
-      await recordStockMovement({
-        productId: product.id,
-        quantityDelta: qty - product.currentStock,
-        setAbsoluteStock: qty,
-        type: 'correction',
-        source: 'Conferência manual',
-        markChecked: true,
-      });
+      if (!/^\d+(?:[.,]\d+)?$/.test(qtyInput.trim())) {
+        onToast('Informe uma quantidade válida.', 'warning');
+        return;
+      }
+      await confirmAvailableStock(product, summary, qty, 'Conferência manual');
       onToast('Estoque atualizado.');
     } else if (actionModal === 'discard' && qty > 0) {
       await recordStockMovement({
@@ -374,13 +341,13 @@ export function ProductDetailView({
             </h1>
             <div className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
               <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                {formatQty(summary.estimatedAvailableStock, product.unit)} em casa
+                {summary.status === 'unknown' ? 'A conferir' : formatQty(summary.estimatedAvailableStock, product.unit) + ' disponíveis'}
               </span>
               <span className="text-slate-500 dark:text-slate-400">
                 Ideal: {formatQty(product.idealStock, product.unit)} · Mín.: {formatQty(product.minStock, product.unit)}
               </span>
               <span className="text-xs text-slate-500 dark:text-slate-400">
-                {summary.isEstimated ? 'Estimado' : 'Confirmado'}
+                {summary.status === 'unknown' ? 'Sem contagem' : summary.isEstimated ? 'Estimado' : 'Contado'}
               </span>
             </div>
 
@@ -388,7 +355,12 @@ export function ProductDetailView({
               <StockProgressBar percent={summary.percentOfIdeal} status={summary.status} />
             </div>
 
-            {recommendation && (
+            {summary.expiredStock > 0 && (
+              <p className="mt-2 text-xs text-rose-600 dark:text-rose-400">
+                {formatQty(summary.expiredStock, product.unit)} vencidos ficam fora da contagem disponível.
+              </p>
+            )}
+            {recommendation && summary.status !== 'unknown' && (
               <p className="mt-3 text-sm text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 rounded-xl px-3.5 py-2.5">
                 {recommendation}
               </p>
@@ -399,28 +371,11 @@ export function ProductDetailView({
         {/* Special control methods */}
         {product.controlMethod === 'percentage' && (
           <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800">
-            <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">
-              Nível da embalagem aberta
-            </p>
-            <div className="grid grid-cols-6 gap-2">
-              {PCT_STEPS.map((pct) => {
-                const active = product.percentageLevel === pct;
-                return (
-                  <button
-                    key={pct}
-                    type="button"
-                    onClick={() => handlePercentageSet(pct)}
-                    className={`min-h-[44px] rounded-xl text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                    }`}
-                  >
-                    {pct}%
-                  </button>
-                );
-              })}
-            </div>
+            <PackageCounter
+              key={product.id + '-' + summary.availableStock}
+              product={product} available={summary.availableStock}
+              onConfirm={(qty) => handleCount(qty, 'Contagem de embalagens')}
+            />
           </div>
         )}
 
@@ -430,7 +385,7 @@ export function ProductDetailView({
               type="button"
               onClick={() => handleBinarySet(true)}
               className={`min-h-[46px] rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer ${
-                product.currentStock > 0
+                summary.availableStock > 0
                   ? 'bg-emerald-600 text-white'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
               }`}
@@ -441,7 +396,7 @@ export function ProductDetailView({
               type="button"
               onClick={() => handleBinarySet(false)}
               className={`min-h-[46px] rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer ${
-                product.currentStock <= 0
+                summary.status === 'empty'
                   ? 'bg-rose-600 text-white'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
               }`}
@@ -490,7 +445,7 @@ export function ProductDetailView({
           <button
             type="button"
             onClick={() => {
-              setQtyInput(String(product.currentStock).replace('.', ','));
+              setQtyInput(String(summary.estimatedAvailableStock).replace('.', ','));
               setActionModal('correct');
             }}
             className="min-h-[42px] rounded-xl bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300 text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
@@ -532,19 +487,15 @@ export function ProductDetailView({
           >
             Acabou antes do previsto
           </button>
-          <button
-            type="button"
-            onClick={async () => {
-              await db.products.update(product.id, {
-                lastCheckedDate: new Date().toISOString(),
-                stockConfidence: 'confirmed',
-              });
-              onToast('Estimativa confirmada!');
-            }}
-            className="min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 px-3 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            Confirmar estimativa
-          </button>
+          {summary.isEstimated && (
+            <button
+              type="button"
+              onClick={() => handleCount(summary.estimatedAvailableStock, 'Estimativa confirmada')}
+              className="min-h-[40px] rounded-lg border border-slate-300 dark:border-slate-700 px-3 text-xs font-medium cursor-pointer"
+            >
+              Confirmar estimativa
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -795,7 +746,7 @@ export function ProductDetailView({
             <div>
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                 {actionModal === 'correct'
-                  ? `Nova quantidade em casa (${product.unit})`
+                  ? `Quantidade disponível, sem vencidos (${product.unit})`
                   : actionModal === 'price'
                     ? `Peso/volume da embalagem (${product.unit})`
                     : `Quantidade (${product.unit})`}

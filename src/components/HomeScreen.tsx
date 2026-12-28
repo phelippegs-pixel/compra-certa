@@ -12,7 +12,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useMemo } from 'react';
-import { computePriceAnalytics, computeProductSummary } from '../lib/calculations.ts';
+import { computePriceAnalytics, computeProductSummary, quickAuditProducts } from '../lib/calculations.ts';
 import { currentMonthKey, formatBRL, formatDateBR, formatPercentBR, formatQty } from '../lib/format.ts';
 import type {
   AppSettings,
@@ -29,6 +29,7 @@ import { ProductThumbnail } from './CategoryVisuals.tsx';
 import { EmptyState, StockProgressBar } from './UIComponents.tsx';
 
 export function HomeScreen({
+  shopping, onFilter, onQuickAudit,
   settings,
   products,
   categories,
@@ -43,6 +44,9 @@ export function HomeScreen({
   onSelectProduct,
   onLoadDemo,
 }: {
+  shopping: boolean;
+  onFilter: (filter: 'low' | 'empty' | 'expiring') => void;
+  onQuickAudit: () => void;
   settings: AppSettings;
   products: Product[];
   categories: Category[];
@@ -65,7 +69,6 @@ export function HomeScreen({
 
     const monthPurchases = purchases.filter((p) => p.purchaseDate.startsWith(monthKey));
     const spentThisMonth = monthPurchases.reduce((s, p) => s + p.totalAmount, 0);
-    const totalDiscountsMonth = monthPurchases.reduce((s, p) => s + (p.discountTotal || 0), 0);
     const budgetRemaining = monthlyBudget - spentThisMonth;
     const budgetPct = monthlyBudget > 0 ? (spentThisMonth / monthlyBudget) * 100 : 0;
 
@@ -80,7 +83,7 @@ export function HomeScreen({
     const lowStockItems = summaries.filter((x) => x.summary.status === 'low' || x.summary.status === 'critical');
     const emptyItems = summaries.filter((x) => x.summary.status === 'empty');
     const expiringSoon = summaries
-      .filter((x) => x.summary.daysToExpiry !== null && x.summary.daysToExpiry <= 15 && x.summary.totalStock > 0)
+      .filter((x) => x.summary.daysToExpiry !== null && x.summary.daysToExpiry >= 0 && x.summary.daysToExpiry <= 15 && x.summary.totalStock > 0)
       .sort((a, b) => (a.summary.daysToExpiry ?? 999) - (b.summary.daysToExpiry ?? 999));
 
     const attentionItems = summaries
@@ -88,14 +91,14 @@ export function HomeScreen({
       .sort((a, b) => a.summary.percentOfIdeal - b.summary.percentOfIdeal)
       .slice(0, 8);
 
-    const listPending = activeListItems.filter((i) => !i.checked);
+    const listPending = activeListItems.filter((i) => !i.checked && !i.deferred && !i.unavailable);
     const nextPurchaseEstimate = listPending.reduce((s, i) => {
       const unitPrice = i.unitPrice && i.isPriceConfirmed ? i.unitPrice : i.estimatedUnitPrice ?? 0;
       return s + unitPrice * i.quantity;
     }, 0);
 
     // Estimated historical savings (compare paid price against median90)
-    let estimatedSavings = totalDiscountsMonth;
+    let estimatedSavings = 0;
     for (const r of priceRecords) {
       if ((r.sourceType === 'paid' || r.sourceType === 'receipt') && r.date.startsWith(monthKey)) {
         const entry = summaries.find((x) => x.product.id === r.productId);
@@ -164,6 +167,10 @@ export function HomeScreen({
       expiringSoon,
       attentionItems,
       listCount: listPending.length,
+      missingPrices: listPending.filter(i => !(i.isPriceConfirmed ? i.unitPrice : i.estimatedUnitPrice)).length,
+      unsettled: monthPurchases.filter(p => p.totalPending).length,
+      audit: quickAuditProducts(products, batches, movements, settings, activeListItems),
+      firstUse: summaries.every(p => p.summary.status === 'unknown') && !activeListItems.length,
       nextPurchaseEstimate,
       suggestions: suggestions.slice(0, 5),
     };
@@ -192,13 +199,40 @@ export function HomeScreen({
         )}
       </div>
 
+      <section className="rounded-2xl bg-emerald-700 text-white p-4 sm:p-5 flex flex-wrap items-center gap-3 justify-between">
+        <div className="min-w-0">
+          <h2 className="text-lg font-bold">{shopping ? 'Compra em andamento' : metrics.firstUse ? 'O que vocês costumam comprar?' :
+            metrics.audit.length ? 'Confira antes de sair' : metrics.listCount ? 'Lista da casa pronta' : 'Planeje a próxima compra'}</h2>
+          <p className="text-sm text-emerald-50 mt-1">
+            {shopping ? `${activeListItems.filter(i => i.checked).length} no carrinho · ${metrics.listCount} pendentes`
+             : metrics.firstUse ? 'Escolha os básicos da casa e confira o que já tem.'
+             : metrics.audit.length ? metrics.audit.map(p => p.name).join(' · ')
+             : 'Use o estoque e os preços da casa para decidir o que levar.'}
+          </p>
+        </div>
+        <button type="button" className="inline-flex items-center gap-2 rounded-xl min-h-11 bg-white px-4 text-sm font-bold text-emerald-900"
+          onClick={() => {
+            if (shopping) onOpenQuickAction('shopping_mode');
+            else if (!metrics.firstUse && metrics.audit.length) onQuickAudit();
+            else onOpenQuickAction(metrics.listCount ? 'shopping_mode' : 'smart_list');
+          }}>
+          {shopping ? 'Continuar compra' : !metrics.firstUse && metrics.audit.length ?
+            'Conferir ' + metrics.audit.length + (metrics.audit.length === 1 ? ' item' : ' itens') :
+            metrics.listCount ? 'Iniciar compra' : 'Preparar lista'} <ArrowRight size={17} />
+        </button>
+      </section>
+      {metrics.unsettled > 0 && <button className="text-left text-sm text-amber-800 dark:text-amber-300" type="button"
+        onClick={() => onOpenQuickAction('receipt')}>
+        {metrics.unsettled} compra(s) com total pendente. O orçamento inclui apenas os valores conhecidos. Conferir cupom →
+      </button>}
+
       {/* Budget Hero Card + Key Metrics */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
-        <div className="lg:col-span-2 rounded-2xl bg-gradient-to-br from-emerald-600 to-emerald-800 text-white p-5 sm:p-6 shadow-sm flex flex-col justify-between">
-          <div className="flex items-start justify-between gap-4">
+        <div className="lg:col-span-2 rounded-2xl bg-slate-900 text-white p-4 sm:p-6 shadow-sm flex flex-col justify-between">
+          <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <p className="text-xs font-medium text-emerald-100">Gasto no mês atual</p>
-              <p className="mt-1 text-3xl sm:text-4xl font-bold font-mono tabular-nums tracking-tight">
+              <p className="mt-1 text-xl sm:text-3xl font-bold font-mono tabular-nums tracking-tight">
                 {formatBRL(metrics.spentThisMonth)}
               </p>
             </div>
@@ -233,7 +267,7 @@ export function HomeScreen({
               </span>
               <span className="inline-flex items-center gap-1 font-medium text-white tabular-nums">
                 <TrendingDown className="w-3.5 h-3.5" />
-                Economia estimada: {formatBRL(metrics.estimatedSavings)}
+                Economia estimada de {formatBRL(metrics.estimatedSavings)}
               </span>
             </div>
           </div>
@@ -259,10 +293,11 @@ export function HomeScreen({
               <Wallet className="w-4 h-4 text-sky-600" />
             </div>
             <p className="mt-2 text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-              {formatBRL(metrics.nextPurchaseEstimate)}
+              {metrics.listCount && metrics.missingPrices === metrics.listCount ? 'Sem preço' :
+                metrics.listCount ? formatBRL(metrics.nextPurchaseEstimate) : 'Lista vazia'}
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              {metrics.listCount} item(ns) na lista atual
+              {metrics.listCount} item(ns){metrics.missingPrices > 0 ? ' · ' + metrics.missingPrices + ' sem preço' : ''}
             </p>
           </div>
         </div>
@@ -272,7 +307,7 @@ export function HomeScreen({
       <div className="grid grid-cols-3 gap-3">
         <button
           type="button"
-          onClick={() => onNavigateTab('pantry')}
+          onClick={() => onFilter('low')}
           className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 text-left hover:border-amber-400 transition-colors cursor-pointer"
         >
           <p className="text-xs text-slate-500 dark:text-slate-400">Acabando</p>
@@ -282,7 +317,7 @@ export function HomeScreen({
         </button>
         <button
           type="button"
-          onClick={() => onNavigateTab('pantry')}
+          onClick={() => onFilter('empty')}
           className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 text-left hover:border-rose-400 transition-colors cursor-pointer"
         >
           <p className="text-xs text-slate-500 dark:text-slate-400">Esgotados</p>
@@ -292,7 +327,7 @@ export function HomeScreen({
         </button>
         <button
           type="button"
-          onClick={() => onNavigateTab('pantry')}
+          onClick={() => onFilter('expiring')}
           className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 text-left hover:border-sky-400 transition-colors cursor-pointer"
         >
           <p className="text-xs text-slate-500 dark:text-slate-400">Vencendo</p>

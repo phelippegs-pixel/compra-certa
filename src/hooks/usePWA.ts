@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { inspectOfflineShell, shellAssets } from '../lib/offline.ts';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -89,68 +90,39 @@ export async function prepareAppForOfflineMarket(): Promise<{
 
   try {
     const { db, requestPersistentStorage } = await import('../db/database.ts');
-    await db.settings.get('main');
-    checks.indexedDb = true;
+    const settings = await db.settings.get('main');
+    checks.indexedDb = !!settings;
     checks.persistentStorage = await requestPersistentStorage();
+    try {
+      const tags = document.querySelectorAll('script[src], link[rel="stylesheet"], link[rel="modulepreload"]');
+      const urls = shellAssets(Array.from(tags, (tag) => tag.outerHTML).join('\n'), document.baseURI);
+      const status = await inspectOfflineShell(navigator.serviceWorker, window.caches, urls);
+      Object.assign(checks, status);
+    } catch {
+      // Browser storage and worker APIs can be disabled independently.
+      checks.cacheReady = false;
+    }
+
+    if (settings) {
+      const ready = checks.serviceWorker && checks.cacheReady;
+      if (ready || settings.lastOfflineReadyAt) {
+        const written = await db.settings.update('main', {
+          lastOfflineReadyAt: ready ? new Date().toISOString() : undefined,
+        });
+        checks.indexedDb = written === 1;
+      }
+    }
   } catch {
     checks.indexedDb = false;
   }
 
-  try {
-    if ('serviceWorker' in navigator) {
-      const reg = await navigator.serviceWorker.getRegistration();
-      if (reg && (reg.active || reg.installing || reg.waiting)) {
-        checks.serviceWorker = true;
-      } else {
-        // Attempt registering manifest/SW in production builds
-        const regNew = await navigator.serviceWorker.register('/sw.js').catch(() => null);
-        checks.serviceWorker = Boolean(regNew);
-      }
-    }
-  } catch {
-    checks.serviceWorker = false;
-  }
-
-  try {
-    if ('caches' in window) {
-      const keys = await caches.keys();
-      if (keys.length > 0) {
-        let count = 0;
-        for (const k of keys) {
-          const cache = await caches.open(k);
-          const entries = await cache.keys();
-          count += entries.length;
-        }
-        checks.cacheReady = count > 0;
-      } else {
-        // Prime critical core resources in a dedicated cache so offline open is verified
-        const cache = await caches.open('compra-certa-core-v1');
-        const urls = ['/', '/icon.svg', '/pwa-192x192.png'];
-        await Promise.allSettled(
-          urls.map((u) => fetch(u, { cache: 'reload' }).then((r) => (r.ok ? cache.put(u, r) : undefined))),
-        );
-        const entries = await cache.keys();
-        checks.cacheReady = entries.length > 0;
-      }
-    }
-  } catch {
-    checks.cacheReady = false;
-  }
-
-  if (checks.indexedDb && checks.cacheReady) {
-    const { db } = await import('../db/database.ts');
-    await db.settings.update('main', { lastOfflineReadyAt: new Date().toISOString() });
-    return {
-      ok: true,
-      message: 'Tudo pronto! Você pode utilizar o aplicativo sem internet.',
-      checks,
-    };
-  }
-
-  return {
-    ok: false,
-    message:
-      'Não foi possível confirmar todos os recursos offline agora. Verifique sua conexão e tente novamente.',
-    checks,
-  };
+  const ok = checks.indexedDb && checks.serviceWorker && checks.cacheReady;
+  const message = !checks.indexedDb
+    ? 'Não foi possível verificar os dados locais. Confira o espaço disponível no aparelho.'
+    : !checks.serviceWorker
+      ? 'O modo offline ainda não está ativo nesta página. Reabra o aplicativo com internet e verifique novamente.'
+      : !checks.cacheReady
+        ? 'Faltam arquivos da versão atual. Recarregue o aplicativo com internet e verifique novamente.'
+        : 'Lista, despensa e compras disponíveis offline. A sincronização e a leitura por IA precisam de internet.';
+  return { ok, checks, message };
 }

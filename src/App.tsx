@@ -14,6 +14,7 @@ import { useEffect, useState } from 'react';
 import { ComparatorScreen } from './components/ComparatorScreen.tsx';
 import { HistoryFinanceScreen } from './components/HistoryFinanceScreen.tsx';
 import { HomeScreen } from './components/HomeScreen.tsx';
+import { useHousehold } from './components/Household.tsx';
 import { PantryAuditScreen } from './components/PantryAuditScreen.tsx';
 import { PantryScreen } from './components/PantryScreen.tsx';
 import { ProductDetailView } from './components/ProductDetailView.tsx';
@@ -69,7 +70,10 @@ export default function App() {
   const receipts = useLiveQuery(() => db.receipts.toArray(), []) ?? [];
   const aliases = useLiveQuery(() => db.receiptAliases.toArray(), []) ?? [];
   const monthlyBudgets = useLiveQuery(() => db.monthlyBudgets.toArray(), []) ?? [];
-  const pendingSyncOps = useLiveQuery(() => db.pendingSyncOps.where('status').equals('pending').count(), []) ?? 0;
+  const house = useHousehold(ready, isOnline);
+  const [initialFilter, setInitialFilter] = useState<'low' | 'empty' | 'expiring'>();
+  const [smartList, setSmartList] = useState(false);
+  const [quickAudit, setQuickAudit] = useState(false);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -85,6 +89,11 @@ export default function App() {
   const selectedProduct = selectedProductId ? products.find((p) => p.id === selectedProductId) ?? null : null;
 
   const navigateTab = (next: NavTab) => {
+    setInitialFilter(undefined);
+    setSmartList(false);
+    setQuickAudit(false);
+    if (next !== 'compare') setCompareProduct(null);
+    if (next !== 'history') setHistoryProductId(null);
     setSecondary(null);
     setSelectedProductId(null);
     setTab(next);
@@ -193,12 +202,18 @@ export default function App() {
           <div className="hidden lg:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span>
               {isOnline ? 'Online' : 'Offline'} · {products.length} produtos na despensa
-              {pendingSyncOps > 0 ? ` · ${pendingSyncOps} pendente(s)` : ''}
+              {' · ' + house.status}
             </span>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {!isOnline && (
+            {house.state && (
+              <button type="button" onClick={() => setSecondary('settings')}
+                className={`text-xs font-semibold px-2 py-2 rounded-xl ${house.issue || house.conflict || !isOnline ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-900'}`}>
+                {house.status}
+              </button>
+            )}
+            {!isOnline && !house.state && (
               <span className="lg:hidden inline-flex items-center gap-1 text-xs font-semibold text-amber-700 dark:text-amber-400">
                 <WifiOff className="w-3.5 h-3.5" /> Offline
               </span>
@@ -223,12 +238,14 @@ export default function App() {
               locations={locations}
               supermarkets={supermarkets}
               familyMembers={familyMembers}
-              pendingSyncCount={pendingSyncOps}
+              house={house}
               onBack={() => setSecondary(null)}
               onToast={showToast}
             />
           ) : secondary === 'audit' ? (
             <PantryAuditScreen
+              activeListItems={activeListItems}
+              quickAudit={quickAudit}
               products={products}
               categories={categories}
               locations={locations}
@@ -250,6 +267,10 @@ export default function App() {
             />
           ) : secondary === 'supermarket' ? (
             <ShoppingModeScreen
+              key={activeListId}
+              batches={batches}
+              movements={movements}
+              familyMembers={familyMembers}
               listId={activeListId}
               items={listItems}
               products={products}
@@ -284,6 +305,9 @@ export default function App() {
             />
           ) : tab === 'home' ? (
             <HomeScreen
+              shopping={lists.some(l => l.id === activeListId && l.status === 'shopping')}
+              onFilter={(filter) => { navigateTab('pantry'); setInitialFilter(filter); }}
+              onQuickAudit={() => {setQuickAudit(true); setSecondary('audit');}}
               settings={settings}
               products={products}
               categories={categories}
@@ -295,11 +319,11 @@ export default function App() {
               monthlyBudgets={monthlyBudgets}
               onNavigateTab={(t) => navigateTab(t)}
               onOpenQuickAction={(act) => {
-                if (act === 'smart_list') navigateTab('list');
+                if (act === 'smart_list') { navigateTab('list'); setSmartList(true); }
                 else if (act === 'shopping_mode') setSecondary('supermarket');
                 else if (act === 'compare') navigateTab('compare');
                 else if (act === 'receipt') setSecondary('receipt');
-                else if (act === 'audit') setSecondary('audit');
+                else if (act === 'audit') { setQuickAudit(false); setSecondary('audit'); }
                 else if (act === 'new_product') {
                   setEditingProduct(null);
                   setPrefillBarcode(undefined);
@@ -314,6 +338,7 @@ export default function App() {
             />
           ) : tab === 'list' ? (
             <ShoppingListScreen
+              openSmartOnMount={smartList}
               lists={lists}
               activeListId={activeListId}
               items={listItems}
@@ -342,6 +367,7 @@ export default function App() {
             />
           ) : tab === 'pantry' ? (
             <PantryScreen
+              initialFilter={initialFilter}
               products={products}
               categories={categories}
               locations={locations}

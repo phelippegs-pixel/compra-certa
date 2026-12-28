@@ -1,6 +1,6 @@
 import { Camera, Image as ImageIcon, ScanBarcode, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { db, queueSyncOp, recordStockMovement } from '../db/database.ts';
+import { db, queueSyncOp, saveProductEdit } from '../db/database.ts';
 import { compressImageFile } from '../lib/calculations.ts';
 import { createId, parseNumberBR, todayISO } from '../lib/format.ts';
 import { UNIT_LIST } from '../lib/units.ts';
@@ -180,20 +180,13 @@ export function ProductFormModal({
           imageDataUrl,
           lastUpdatedAt: now,
         };
-        await db.products.put(updated);
-        if (Math.abs(stockNum - editingProduct.currentStock) > 0.0001) {
-          await recordStockMovement({
-            productId: updated.id,
-            quantityDelta: stockNum - editingProduct.currentStock,
-            setAbsoluteStock: stockNum,
-            type: 'correction',
-            source: 'Edição do produto',
-            markChecked: true,
-          });
+        const saved = await saveProductEdit(editingProduct, updated, stockNum);
+        if (!saved) {
+          onToast('O produto mudou enquanto você editava. Feche e abra de novo para conferir o estoque.', 'warning');
+          return;
         }
-        await queueSyncOp('product', updated.id, 'update', { name: updated.name });
         onToast('Produto atualizado com sucesso.');
-        onSaved?.(updated);
+        onSaved?.(saved);
       } else {
         const newProduct: Product = {
           id: createId('prod'),

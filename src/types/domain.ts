@@ -62,6 +62,7 @@ export interface StorageLocation {
 export interface Supermarket {
   id: string;
   name: string;
+  travelCost?: number;
   neighborhood?: string;
   cnpj?: string;
   notes?: string;
@@ -162,6 +163,7 @@ export interface PantryAudit {
 }
 
 export interface ShoppingList {
+  customMarketName?: string;
   id: string;
   name: string;
   supermarketId?: string;
@@ -174,6 +176,7 @@ export interface ShoppingList {
 }
 
 export interface ShoppingListItem {
+  deferred?: boolean;
   id: string;
   listId: string;
   productId?: string;
@@ -193,6 +196,7 @@ export interface ShoppingListItem {
 }
 
 export interface Purchase {
+  totalPending?: boolean;
   id: string;
   idempotencyKey: string;
   supermarketId?: string;
@@ -211,6 +215,7 @@ export interface Purchase {
 }
 
 export interface PurchaseItem {
+  pricePending?: boolean;
   id: string;
   purchaseId: string;
   productId?: string;
@@ -248,6 +253,7 @@ export interface PriceRecord {
 }
 
 export interface ReceiptRecord {
+  linkedPurchaseId?: string;
   id: string;
   accessKey?: string;
   cnpj?: string;

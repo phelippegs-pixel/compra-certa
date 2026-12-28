@@ -14,12 +14,13 @@ import { useMemo, useState } from 'react';
 import { addToShoppingList, db } from '../db/database.ts';
 import {
   formatShoppingListAsText,
+  findListProduct,
   generateSmartListSuggestions,
   parseWhatsappList,
-  type SmartSuggestionItem,
 } from '../lib/calculations.ts';
 import { createId, formatBRL, formatQty, parseNumberBR } from '../lib/format.ts';
-import { UNIT_LIST } from '../lib/units.ts';
+import { convertQuantity, UNIT_LIST } from '../lib/units.ts';
+import { completeRestock, estimatedTotal } from './pantryActions.ts';
 import type {
   AppSettings,
   Category,
@@ -36,6 +37,7 @@ import { ProductThumbnail } from './CategoryVisuals.tsx';
 import { EmptyState, ModalShell } from './UIComponents.tsx';
 
 export function ShoppingListScreen({
+  openSmartOnMount = false,
   lists,
   activeListId,
   items,
@@ -49,6 +51,7 @@ export function ShoppingListScreen({
   onSelectList,
   onToast,
 }: {
+  openSmartOnMount?: boolean;
   lists: ShoppingList[];
   activeListId: string;
   items: ShoppingListItem[];
@@ -63,7 +66,8 @@ export function ShoppingListScreen({
   onToast: (msg: string, tone?: 'success' | 'warning' | 'error' | 'info') => void;
 }) {
   const [addModalOpen, setAddModalOpen] = useState(false);
-  const [smartModalOpen, setSmartModalOpen] = useState(false);
+  const [smartModalOpen, setSmartModalOpen] = useState(openSmartOnMount);
+  const [saving, setSaving] = useState(false);
   const [whatsappModalOpen, setWhatsappModalOpen] = useState(false);
   const [newListModalOpen, setNewListModalOpen] = useState(false);
 
@@ -76,9 +80,25 @@ export function ShoppingListScreen({
 
   const [strategy, setStrategy] = useState<ListStrategy>('ideal');
   const [periodDays, setPeriodDays] = useState(15);
-  const [suggestions, setSuggestions] = useState<SmartSuggestionItem[]>([]);
+  const [selection, setSelection] = useState<Record<string, boolean>>({});
+  const suggestions = useMemo(() => smartModalOpen ? generateSmartListSuggestions(
+    strategy, periodDays, products, batches, movements, settings,
+    items.filter((item) => item.listId === activeListId),
+  ) : [], [smartModalOpen, strategy, periodDays, products, batches, movements, settings, items, activeListId]);
+  const chosen = suggestions.filter((s) => selection[s.product.id] ?? s.selected);
 
   const [whatsappText, setWhatsappText] = useState('');
+  const parsed = useMemo(() => parseWhatsappList(whatsappText, products), [whatsappText, products]);
+  const matched = findListProduct(newItemName, products);
+  const [unitEdited, setUnitEdited] = useState(false);
+  const inputUnit = !unitEdited && matched ? matched.unit : newItemUnit;
+  const typedQty = parseNumberBR(newItemQty);
+  let convertedQty: number | undefined;
+  if (matched && typedQty > 0) {
+    try { convertedQty = convertQuantity(typedQty, inputUnit, matched.unit); }
+    catch { convertedQty = undefined; }
+  }
+  const validItem = typedQty > 0 && (!matched || (convertedQty ?? 0) > 0);
   const [newListName, setNewListName] = useState('');
 
   const activeList = lists.find((l) => l.id === activeListId) ?? lists[0];
@@ -93,10 +113,10 @@ export function ShoppingListScreen({
 
   const totalEstimate = useMemo(
     () =>
-      listItems.reduce((s, i) => {
+      estimatedTotal(listItems.map((i) => {
         const unitP = i.isPriceConfirmed && i.unitPrice ? i.unitPrice : i.estimatedUnitPrice ?? 0;
-        return s + unitP * i.quantity;
-      }, 0),
+        return unitP * i.quantity;
+      })),
     [listItems],
   );
 
@@ -117,75 +137,86 @@ export function ShoppingListScreen({
   }, [listItems, categories]);
 
   const handleOpenSmartModal = () => {
-    const existingIds = new Set(items.filter((i) => i.listId === activeListId && i.productId).map((i) => i.productId!));
-    const gen = generateSmartListSuggestions(strategy, periodDays, products, batches, movements, settings, existingIds);
-    setSuggestions(gen);
+    setSelection({});
     setSmartModalOpen(true);
   };
 
   const regenerateSuggestions = (nextStrategy: ListStrategy, nextDays: number) => {
     setStrategy(nextStrategy);
     setPeriodDays(nextDays);
-    const existingIds = new Set(items.filter((i) => i.listId === activeListId && i.productId).map((i) => i.productId!));
-    setSuggestions(generateSmartListSuggestions(nextStrategy, nextDays, products, batches, movements, settings, existingIds));
+    setSelection({});
   };
 
   const handleConfirmSmartSuggestions = async () => {
-    const chosen = suggestions.filter((s) => s.selected && s.suggestedQty > 0);
-    for (const s of chosen) {
-      await addToShoppingList({
-        listId: activeListId,
-        product: s.product,
-        quantity: s.suggestedQty,
-        reason: s.reason,
-      });
-    }
-    setSmartModalOpen(false);
-    onToast(`${chosen.length} item(ns) adicionados à lista.`);
+    if (saving) return;
+    setSaving(true);
+    try {
+      const added = await completeRestock(activeListId, chosen);
+      setSmartModalOpen(false);
+      onToast(added ? `${added} produto(s) atualizados na lista.` : 'A lista já cobre o necessário.');
+    } catch {
+      onToast('Não foi possível completar a lista. Tente novamente.', 'error');
+    } finally { setSaving(false); }
   };
 
   const handleAddManual = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newItemName.trim()) return;
-    const matched = products.find((p) => p.name.toLowerCase() === newItemName.trim().toLowerCase());
-    await addToShoppingList({
-      listId: activeListId,
-      product: matched,
-      customName: matched ? undefined : newItemName.trim(),
-      categoryId: matched?.categoryId ?? newItemCatId,
-      quantity: Math.max(0.01, parseNumberBR(newItemQty) || 1),
-      unit: matched?.unit ?? newItemUnit,
-      assignedMemberId: newItemMemberId || undefined,
-    });
-    setNewItemName('');
-    setNewItemQty('1');
-    setAddModalOpen(false);
-    onToast('Item adicionado à lista.');
+    if (saving || !newItemName.trim() || !validItem) return;
+    setSaving(true);
+    try {
+      await addToShoppingList({
+        listId: activeListId,
+        product: matched,
+        customName: matched ? undefined : newItemName.trim(),
+        categoryId: matched?.categoryId ?? newItemCatId,
+        quantity: typedQty,
+        unit: inputUnit,
+        assignedMemberId: newItemMemberId || undefined,
+      });
+      setNewItemName('');
+      setNewItemQty('1');
+      setNewItemUnit('un');
+      setUnitEdited(false);
+      setAddModalOpen(false);
+      onToast('Item adicionado à lista.');
+    } catch {
+      onToast('Confira a quantidade e a unidade antes de adicionar.', 'error');
+    } finally { setSaving(false); }
   };
 
   const handleImportWhatsapp = async () => {
-    const parsed = parseWhatsappList(whatsappText, products);
-    if (parsed.length === 0) {
-      onToast('Cole pelo menos uma linha com itens para importar.', 'warning');
-      return;
-    }
-    for (const p of parsed) {
-      const linked = p.matchedProductId ? products.find((x) => x.id === p.matchedProductId) : undefined;
-      await addToShoppingList({
-        listId: activeListId,
-        product: linked,
-        customName: linked ? undefined : p.name,
-        quantity: p.quantity,
-        unit: p.unit,
+    if (saving || !parsed.length || parsed.some((p) => p.issue)) return;
+    setSaving(true);
+    try {
+      await db.transaction('rw', [db.shoppingLists, db.shoppingListItems, db.pendingSyncOps], async () => {
+        for (const p of parsed) {
+          const linked = products.find((x) => x.id === p.matchedProductId);
+          await addToShoppingList({
+            listId: activeListId,
+            product: linked,
+            customName: linked ? undefined : p.name,
+            quantity: p.quantity,
+            unit: p.unit,
+          });
+        }
       });
-    }
-    setWhatsappText('');
-    setWhatsappModalOpen(false);
-    onToast(`${parsed.length} item(ns) interpretados e adicionados.`);
+      setWhatsappText('');
+      setWhatsappModalOpen(false);
+      onToast(`${parsed.length} item(ns) adicionados à lista.`);
+    } catch {
+      onToast('A lista não foi importada. Revise as medidas e tente de novo.', 'error');
+    } finally { setSaving(false); }
   };
 
   const handleShareList = async () => {
-    const text = formatShoppingListAsText(activeList?.name ?? 'Lista da casa', listItems, products, categories);
+    const forSharing = listItems.map((item) => {
+      const member = familyMembers.find((m) => m.id === item.assignedMemberId);
+      if (!member) return item;
+      const product = products.find((p) => p.id === item.productId);
+      const customName = (product?.name ?? item.customName ?? 'Item') + ' (' + member.name + ')';
+      return { ...item, productId: undefined, customName };
+    });
+    const text = formatShoppingListAsText(activeList?.name ?? 'Lista da casa', forSharing, products, categories);
     if (navigator.share) {
       try {
         await navigator.share({ title: activeList?.name ?? 'Lista Compra Certa', text });
@@ -250,7 +281,10 @@ export function ShoppingListScreen({
   };
 
   const adjustQty = async (item: ShoppingListItem, delta: number) => {
-    const next = Math.max(0.5, Number((item.quantity + delta).toFixed(2)));
+    const step = item.unit === 'g' || item.unit === 'ml' ? 50 :
+      item.unit === 'kg' || item.unit === 'L' ? 0.1 : 1;
+    const next = Number((item.quantity + delta * step).toFixed(4));
+    if (next <= 0) return;
     await db.shoppingListItems.update(item.id, { quantity: next });
   };
 
@@ -263,7 +297,7 @@ export function ShoppingListScreen({
             Lista de compras
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-            {listItems.length} item(ns) · Estimativa: {formatBRL(totalEstimate)}
+            {listItems.length} item(ns){listItems.length > 0 && ' · ' + totalEstimate}
           </p>
         </div>
         <button
@@ -395,18 +429,19 @@ export function ShoppingListScreen({
               <ul className="divide-y divide-slate-100 dark:divide-slate-800">
                 {gItems.map((item) => {
                   const p = item.productId ? products.find((x) => x.id === item.productId) : undefined;
-                  const estTotal = (item.estimatedUnitPrice ?? 0) * item.quantity;
+                  const estTotal = ((item.isPriceConfirmed ? item.unitPrice : item.estimatedUnitPrice) ?? 0) * item.quantity;
                   return (
-                    <li key={item.id} className="p-3 flex items-center gap-3">
+                    <li key={item.id} className="p-3 flex flex-wrap items-center gap-2 sm:gap-3">
                       <button
                         type="button"
-                        onClick={() => db.shoppingListItems.update(item.id, { checked: !item.checked })}
+                        onClick={() => db.shoppingListItems.update(item.id, { checked: !item.checked, unavailable: false, deferred: false })}
                         className={`h-7 w-7 rounded-lg border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                           item.checked
                             ? 'bg-emerald-600 border-emerald-600 text-white'
                             : 'border-slate-300 dark:border-slate-600'
                         }`}
-                        aria-label="Marcar item"
+                        aria-label={`Marcar ${p?.name ?? item.customName}`}
+                        aria-pressed={item.checked}
                       >
                         {item.checked && <Check className="w-4 h-4" />}
                       </button>
@@ -418,7 +453,7 @@ export function ShoppingListScreen({
                         size="sm"
                       />
 
-                      <div className="flex-1 min-w-0">
+                      <div className="flex-1 min-w-[calc(100%-112px)] sm:min-w-0">
                         <p
                           className={`text-sm font-semibold truncate ${
                             item.checked
@@ -429,11 +464,23 @@ export function ShoppingListScreen({
                           {p?.name ?? item.customName}
                         </p>
                         <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                          {item.reason || (estTotal > 0 ? `Est. ${formatBRL(estTotal)}` : 'Sem preço estimado')}
+                          {estTotal > 0 ? (item.isPriceConfirmed ? '' : 'Est. ') + formatBRL(estTotal) : 'Sem preço'}
+                          {item.reason && ' · ' + item.reason}
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
+                      {familyMembers.length > 1 && (
+                        <select
+                          className="flex-1 sm:flex-none min-w-0 sm:max-w-36 min-h-10 rounded-lg text-xs px-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                          aria-label={`Responsável por ${p?.name ?? item.customName}`}
+                          value={item.assignedMemberId ?? ''}
+                          onChange={(e) => db.shoppingListItems.update(item.id, { assignedMemberId: e.target.value || undefined })}
+                        >
+                          <option value="">Qualquer pessoa</option>
+                          {familyMembers.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
+                        </select>
+                      )}
+                      <div className="ml-auto flex items-center gap-1 shrink-0">
                         <button
                           type="button"
                           onClick={() => adjustQty(item, -1)}
@@ -480,7 +527,8 @@ export function ShoppingListScreen({
           <button
             type="submit"
             form="add-list-item-form"
-            className="w-full min-h-[46px] rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 cursor-pointer"
+            disabled={saving || !validItem}
+            className="w-full min-h-[46px] rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 cursor-pointer disabled:opacity-40"
           >
             Adicionar
           </button>
@@ -524,8 +572,8 @@ export function ShoppingListScreen({
                 Unidade
               </label>
               <select
-                value={newItemUnit}
-                onChange={(e) => setNewItemUnit(e.target.value as UnitCode)}
+                value={inputUnit}
+                onChange={(e) => { setNewItemUnit(e.target.value as UnitCode); setUnitEdited(true); }}
                 className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm"
               >
                 {UNIT_LIST.map((u) => (
@@ -536,12 +584,19 @@ export function ShoppingListScreen({
               </select>
             </div>
           </div>
+          {matched && (
+            <p aria-live="polite" className={validItem ? 'text-xs text-emerald-700 dark:text-emerald-300' : 'text-xs text-rose-600'}>
+              {validItem ? `${matched.name} · ${formatQty(convertedQty!, matched.unit)}` :
+                `Confira a quantidade. ${matched.name} usa ${matched.unit} ou uma medida equivalente.`}
+            </p>
+          )}
           <div>
             <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
               Categoria
             </label>
             <select
-              value={newItemCatId}
+              value={matched?.categoryId ?? newItemCatId}
+              disabled={!!matched}
               onChange={(e) => setNewItemCatId(e.target.value)}
               className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm"
             >
@@ -583,15 +638,15 @@ export function ShoppingListScreen({
         footer={
           <div className="flex items-center justify-between gap-3">
             <span className="text-xs font-mono font-semibold tabular-nums text-slate-700 dark:text-slate-300">
-              Total est.: {formatBRL(suggestions.filter((s) => s.selected).reduce((acc, s) => acc + s.estimatedCost, 0))}
+              {estimatedTotal(chosen.map((s) => s.estimatedCost))}
             </span>
             <button
               type="button"
               onClick={handleConfirmSmartSuggestions}
-              disabled={suggestions.filter((s) => s.selected).length === 0}
+              disabled={saving || chosen.length === 0}
               className="min-h-[44px] rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-40 cursor-pointer"
             >
-              Incluir selecionados ({suggestions.filter((s) => s.selected).length})
+              Incluir selecionados ({chosen.length})
             </button>
           </div>
         }
@@ -637,32 +692,35 @@ export function ShoppingListScreen({
             </div>
           )}
 
+          {suggestions.some((s) => s.unconfirmed) && (
+            <div className="rounded-xl bg-emerald-50 p-3 text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">
+              <p className="text-sm font-semibold">Escolha os básicos da sua casa</p>
+              <p className="mt-1 text-xs">Os produtos a conferir ficam desmarcados até você escolher. Só entra na lista o que falta para atingir a meta.</p>
+            </div>
+          )}
           {suggestions.length === 0 ? (
             <p className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
-              Nenhuma sugestão pendente para esta estratégia. Todos os produtos estão abastecidos ou já na lista.
+              Sem sugestões para esta estratégia. Confira o estoque ou escolha os básicos em “Repor ideal”.
             </p>
           ) : (
             <ul className="divide-y divide-slate-100 dark:divide-slate-800 max-h-80 overflow-y-auto">
-              {suggestions.map((s, idx) => (
+              {suggestions.map((s) => (
                 <li key={s.product.id} className="py-3 flex items-start gap-3">
                   <input
                     type="checkbox"
-                    checked={s.selected}
-                    onChange={() =>
-                      setSuggestions((prev) =>
-                        prev.map((x, i) => (i === idx ? { ...x, selected: !x.selected } : x)),
-                      )
-                    }
-                    className="mt-1 w-4 h-4 accent-emerald-600 shrink-0"
+                    id={'choose-' + s.product.id}
+                    checked={selection[s.product.id] ?? s.selected}
+                    onChange={(e) => setSelection({ ...selection, [s.product.id]: e.target.checked })}
+                    className="mt-1 w-5 h-5 accent-emerald-600 shrink-0"
                   />
-                  <div className="flex-1 min-w-0">
+                  <label htmlFor={'choose-' + s.product.id} className="flex-1 min-w-0 cursor-pointer">
                     <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      {s.product.name} · {formatQty(s.suggestedQty, s.unit)}
+                      {s.product.name} · +{formatQty(s.suggestedQty, s.unit)}
                     </p>
                     <p className="text-xs text-slate-500 dark:text-slate-400">{s.reason}</p>
-                  </div>
+                  </label>
                   <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
-                    {s.estimatedCost > 0 ? formatBRL(s.estimatedCost) : '—'}
+                    {s.estimatedCost > 0 ? formatBRL(s.estimatedCost) : 'Sem preço'}
                   </span>
                 </li>
               ))}
@@ -680,9 +738,10 @@ export function ShoppingListScreen({
           <button
             type="button"
             onClick={handleImportWhatsapp}
-            className="w-full min-h-[46px] rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 cursor-pointer"
+            disabled={saving || !parsed.length || parsed.some((p) => !!p.issue)}
+            className="w-full min-h-[46px] rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 cursor-pointer disabled:opacity-40"
           >
-            Interpretar e adicionar itens
+            Adicionar à lista ({parsed.length})
           </button>
         }
       >
@@ -699,6 +758,18 @@ export function ShoppingListScreen({
             placeholder="Cole aqui a lista recebida..."
             className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 p-3 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
+          {parsed.length > 0 && (
+            <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+              {parsed.map((p, index) => (
+                <li key={index} className="py-2 text-sm">
+                  {products.find((x) => x.id === p.matchedProductId)?.name ?? p.name}
+                  {p.issue ? <p className="text-xs text-rose-600 dark:text-rose-300">{p.issue}</p> :
+                    <span className="text-emerald-700 dark:text-emerald-300"> · {formatQty(p.quantity, p.unit)}</span>}
+                  {!p.issue && !p.matchedProductId && <p className="text-xs text-slate-500">Sem vínculo com a despensa</p>}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </ModalShell>
 

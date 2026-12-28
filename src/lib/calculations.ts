@@ -11,8 +11,8 @@ import type {
   Supermarket,
   UnitCode,
 } from '../types/domain.ts';
-import { daysBetween, normalizeText, parseNumberBR, todayISO } from './format.ts';
-import { defaultReferenceUnit, normalizeUnitPrice } from './units.ts';
+import { daysBetween, formatQty, normalizeText, parseNumberBR, todayISO } from './format.ts';
+import { areUnitsCompatible, convertQuantity, defaultReferenceUnit, convertToBase, FAMILY_BASE_MULTIPLIER, getUnitFamily, type ReferenceUnit } from './units.ts';
 
 export type StockHealthStatus = 'ok' | 'low' | 'critical' | 'empty' | 'unknown';
 
@@ -78,7 +78,9 @@ export function estimateDailyConsumption(
     const days = daysBetween(prev.timestamp, curr.timestamp);
     if (days >= 1) {
       // Consumed amount between prev purchase and curr purchase
-      const consumed = Math.max(0, prev.newStock - curr.previousStock);
+      const losses = productMovs.reduce((sum, m) => m.type === 'discard' && m.timestamp > prev.timestamp &&
+        m.timestamp <= curr.timestamp ? sum + Math.abs(m.quantityDelta) : sum, 0);
+      const consumed = Math.max(0, prev.newStock - curr.previousStock - losses);
       if (consumed > 0) {
         intervals.push({ rate: consumed / days, days });
       }
@@ -139,8 +141,9 @@ export function computeProductSummary(
   batches: StockBatch[],
   movements: StockMovement[],
   settings: AppSettings,
-  today = todayISO(),
+  asOf?: string,
 ): ProductStockSummary {
+  const today = asOf?.slice(0, 10) ?? todayISO();
   const productBatches = batches.filter((b) => b.productId === product.id && b.quantity > 0);
   let expiredStock = 0;
   let nearestExpiryDate: string | undefined = product.expiryDate;
@@ -171,6 +174,7 @@ export function computeProductSummary(
   }
 
   const totalStock = Math.max(0, product.currentStock);
+  expiredStock = Math.min(totalStock, expiredStock);
   const availableStock = Math.max(0, totalStock - expiredStock);
 
   const { daily, confidence: forecastConfidence } = estimateDailyConsumption(product, movements);
@@ -182,9 +186,9 @@ export function computeProductSummary(
   if (product.controlMethod === 'auto' && daily && daily > 0 && product.monitoringEnabled) {
     const anchor = product.lastCheckedDate || product.lastUpdatedAt;
     if (anchor) {
-      const elapsedDays = Math.max(0, daysBetween(anchor, new Date().toISOString()));
+      const elapsedDays = Math.max(0, daysBetween(anchor, asOf ?? new Date().toISOString()));
       if (elapsedDays >= 0.5) {
-        estimatedAvailableStock = Math.max(0, availableStock - daily * elapsedDays);
+        estimatedAvailableStock = Math.max(0, Number((availableStock - daily * elapsedDays).toFixed(4)));
         isEstimated = true;
       }
     }
@@ -222,9 +226,9 @@ export function computeProductSummary(
     : null;
 
   const unitCostRef = getProductUnitCost(product);
-  const estimatedValue = availableStock * unitCostRef;
+  const estimatedValue = estimatedAvailableStock * unitCostRef;
 
-  const restockNeededQty = Math.max(0, product.idealStock - estimatedAvailableStock);
+  const restockNeededQty = status === 'unknown' ? 0 : restockTarget(product, estimatedAvailableStock);
   const restockEstimatedCost = restockNeededQty * (product.lastPaidPrice || unitCostRef || 0);
 
   return {
@@ -258,6 +262,7 @@ export function getProductUnitCost(product: Product): number {
 }
 
 export interface PriceAnalytics {
+  paidCount90: number;
   count: number;
   lastPaid: number | null;
   lastPaidDate: string | null;
@@ -305,18 +310,14 @@ export function computePriceAnalytics(
 
   filtered.sort((a, b) => b.date.localeCompare(a.date));
 
-  // Always compute 90-day median reference from all records for this product (paid & receipt preferred)
+  // Uma cotação não deve alterar a referência pessoal de preços pagos.
   const last90 = records
-    .filter((r) => r.productId === product.id && daysBetween(r.date, nowIso) <= 90)
+    .filter((r) => r.productId === product.id && (r.sourceType === 'paid' || r.sourceType === 'receipt')
+      && r.normalizedUnit === refUnit && daysBetween(r.date, nowIso) >= 0 && daysBetween(r.date, nowIso) <= 90)
     .map((r) => r.normalizedPrice)
     .filter((p) => p > 0);
 
-  const fallbackAll = records
-    .filter((r) => r.productId === product.id)
-    .map((r) => r.normalizedPrice)
-    .filter((p) => p > 0);
-
-  const med = median(last90.length >= 1 ? last90 : fallbackAll);
+  const med = last90.length >= 2 ? median(last90) : null;
 
   const cheapLimit = med !== null ? med * (1 - settings.priceCheapPct / 100) : null;
   const expensiveLimit = med !== null ? med * (1 + settings.priceExpensivePct / 100) : null;
@@ -326,7 +327,7 @@ export function computePriceAnalytics(
   const maxPrice = prices.length ? Math.max(...prices) : null;
   const avgPrice = prices.length ? prices.reduce((s, v) => s + v, 0) / prices.length : null;
   const paidOnly = filtered.filter((r) => r.sourceType === 'paid' || r.sourceType === 'receipt');
-  const lastPaidRec = paidOnly[0] ?? filtered[0] ?? null;
+  const lastPaidRec = paidOnly[0] ?? null;
 
   const cheapestRec = filtered.reduce<PriceRecord | null>((best, curr) => {
     if (!best || curr.normalizedPrice < best.normalizedPrice) return curr;
@@ -342,16 +343,17 @@ export function computePriceAnalytics(
   }
 
   const confidence: ForecastConfidence =
-    records.filter((r) => r.productId === product.id).length >= 5
+    last90.length >= 5
       ? 'high'
-      : records.filter((r) => r.productId === product.id).length >= 3
+      : last90.length >= 3
         ? 'medium'
-        : records.filter((r) => r.productId === product.id).length >= 1
+        : last90.length >= 2
           ? 'low'
           : 'insufficient';
 
   return {
     count: filtered.length,
+    paidCount90: last90.length,
     lastPaid: lastPaidRec ? lastPaidRec.normalizedPrice : null,
     lastPaidDate: lastPaidRec ? lastPaidRec.date : null,
     minPrice,
@@ -415,13 +417,72 @@ export function buildPurchaseRecommendation(
   return null;
 }
 
+/** Stored balance includes expired lots retained for a separate discard action. */
+export function confirmedStock(available: number, expired = 0): number {
+  if (!Number.isFinite(available) || available < 0) throw new Error('Confira a quantidade disponível.');
+  return Number((available + expired).toFixed(4));
+}
+
+export function stockFromPackages(closed: number, size: number, percentage: number): number {
+  if (!Number.isInteger(closed) || closed < 0 || size <= 0 || percentage < 0 || percentage > 100) {
+    throw new Error('Confira as embalagens e o percentual informado.');
+  }
+  return confirmedStock(size * (closed + percentage / 100));
+}
+
+export function splitPackages(available: number, size: number) {
+  const units = Number((available / size).toFixed(8));
+  const closed = Math.floor(units);
+  return { closed, pct: Number(((units - closed) * 100).toFixed(4)) };
+}
+
+export function restockTarget(product: Product, available: number, goal = product.idealStock || product.minStock || product.packageSize || 1) {
+  const needed = Math.max(0, goal - available);
+  if (product.unit === 'un' || product.unit === 'rolo') return Math.ceil(needed - 1e-8) || 0;
+  // Keep the real shortfall. At the shelf, different packs may cover the same quantity.
+  return Number(needed.toFixed(3));
+}
+
+export function remainingToBuy(product: Product, target: number, listItems: ShoppingListItem[]) {
+  const planned = listItems.reduce((sum, item) => {
+    if (item.productId !== product.id) return sum;
+    return sum + convertQuantity(item.quantity, item.unit, product.unit);
+  }, 0);
+  return Math.max(0, Number((target - planned).toFixed(4)));
+}
+
+export function quickAuditProducts(
+  products: Product[], batches: StockBatch[], movements: StockMovement[],
+  settings: AppSettings, activeListItems: ShoppingListItem[] = [],
+): Product[] {
+  return products
+    .filter((p) => p.autoReplenish && p.idealStock > 0)
+    .map((product) => ({ product, summary: computeProductSummary(product, batches, movements, settings) }))
+    .filter(({ product, summary }) => {
+      if (summary.status !== 'unknown' && !summary.isEstimated) return false;
+      const target = restockTarget(product, summary.estimatedAvailableStock);
+      return remainingToBuy(product, target, activeListItems) > 0;
+    })
+    .sort((a, b) =>
+      Number(b.summary.isEstimated) - Number(a.summary.isEstimated) ||
+      Number(b.product.isFavorite) - Number(a.product.isFavorite) ||
+      a.summary.percentOfIdeal - b.summary.percentOfIdeal ||
+      b.summary.restockEstimatedCost - a.summary.restockEstimatedCost ||
+      a.product.name.localeCompare(b.product.name, 'pt-BR'))
+    .slice(0, 3)
+    .map(({ product }) => product);
+}
+
 export interface SmartSuggestionItem {
   product: Product;
+  /** Desired total on the list, before deducting anything already planned. */
+  targetQty: number;
   suggestedQty: number;
   unit: UnitCode;
   reason: string;
   estimatedCost: number;
   selected: boolean;
+  unconfirmed: boolean;
 }
 
 export function generateSmartListSuggestions(
@@ -431,77 +492,47 @@ export function generateSmartListSuggestions(
   batches: StockBatch[],
   movements: StockMovement[],
   settings: AppSettings,
-  existingProductIds: Set<string>,
+  activeListItems: ShoppingListItem[] | Set<string> = [],
 ): SmartSuggestionItem[] {
   const suggestions: SmartSuggestionItem[] = [];
-
   for (const product of products) {
     if (!product.autoReplenish) continue;
-    if (existingProductIds.has(product.id)) continue;
-
+    if (activeListItems instanceof Set && activeListItems.has(product.id)) continue;
     const summary = computeProductSummary(product, batches, movements, settings);
+    const unconfirmed = summary.status === 'unknown';
     const available = summary.estimatedAvailableStock;
-    const unitPrice = product.lastPaidPrice || product.averageCost || 0;
-    let needed = 0;
-    let reason = '';
+    let targetQty = restockTarget(product, available);
+    let reason = `Meta de ${formatQty(product.idealStock, product.unit)} · ${formatQty(available, product.unit)} em casa.`;
 
-    if (strategy === 'period') {
-      const daily = summary.dailyConsumption;
-      if (daily && daily > 0) {
-        const safetyQty = daily * settings.safetyStockDays;
-        needed = daily * periodDays + safetyQty - available;
-        if (needed > 0) {
-          reason = `Cobrir ${periodDays} dias + ${settings.safetyStockDays} dia(s) de segurança (você tem ${available.toFixed(1).replace('.', ',')} ${product.unit}).`;
-        }
+    if (unconfirmed) {
+      if (strategy !== 'ideal') continue;
+      reason = 'A conferir · Escolha se quiser comprar a quantidade indicada.';
+    } else if (strategy === 'period') {
+      if (summary.dailyConsumption) {
+        const days = periodDays + settings.safetyStockDays;
+        targetQty = restockTarget(product, available, summary.dailyConsumption * days);
+        reason = `Cobrir ${periodDays} dias + ${settings.safetyStockDays} de reserva. Saldo de ${formatQty(available, product.unit)}.`;
       } else if (summary.status === 'empty' || summary.belowMin) {
-        needed = Math.max(product.idealStock - available, product.packageSize || 1);
-        reason = 'Sem histórico suficiente de consumo — sugestão baseada no estoque mínimo/ideal.';
-      }
-    } else if (strategy === 'ideal') {
-      if (product.idealStock > 0) {
-        needed = product.idealStock - available;
-        if (needed > 0) {
-          reason = `Completar estoque ideal de ${product.idealStock} ${product.unit} (atual: ${available.toFixed(1).replace('.', ',')} ${product.unit}).`;
-        }
-      }
+        reason = 'Pouco histórico de consumo. Repor até o ideal.';
+      } else continue;
     } else if (strategy === 'low') {
-      if (summary.status === 'empty' || summary.status === 'critical' || summary.status === 'low') {
-        needed = Math.max(product.idealStock - available, product.minStock - available, product.packageSize || 1);
-        if (summary.status === 'empty') {
-          reason = 'Produto esgotado na despensa.';
-        } else if (summary.belowMin) {
-          reason = `Abaixo do estoque mínimo de ${product.minStock} ${product.unit}.`;
-        } else {
-          reason = `Estoque baixo (${Math.round(summary.percentOfIdeal)}% do ideal).`;
-        }
-      }
+      if (!['empty', 'critical', 'low'].includes(summary.status)) continue;
+      reason = summary.status === 'empty' ? 'Acabou em casa.' : `Estoque baixo (${Math.round(summary.percentOfIdeal)}% do ideal).`;
     }
-
-    if (needed <= 0.01) continue;
-
-    // Round cleanly to package sizes when applicable (avoid negative or fractional absurd values)
-    const step = product.controlMethod === 'manual' || product.unit === 'un' ? 1 : product.packageSize > 0 ? Math.min(product.packageSize, 1) : 0.5;
-    let roundedQty = needed;
-    if (product.unit === 'un' || product.unit === 'rolo' || product.unit === 'dz') {
-      roundedQty = Math.ceil(needed);
-    } else if (product.unit === 'g' || product.unit === 'ml') {
-      const pack = product.packageSize > 0 ? product.packageSize : 100;
-      roundedQty = Math.ceil(needed / pack) * pack;
-    } else {
-      roundedQty = Math.ceil(needed / step) * step;
+    const suggestedQty = remainingToBuy(product, targetQty, activeListItems instanceof Set ? [] : activeListItems);
+    if (suggestedQty <= 0) continue;
+    if (suggestedQty < targetQty) {
+      reason += ` Já na lista: ${formatQty(targetQty - suggestedQty, product.unit)}.`;
     }
-
     suggestions.push({
-      product,
-      suggestedQty: Math.max(0, Number(roundedQty.toFixed(2))),
-      unit: product.unit,
-      reason,
-      estimatedCost: roundedQty * unitPrice,
-      selected: true,
+      product, targetQty, suggestedQty, unit: product.unit, reason,
+      estimatedCost: suggestedQty * (product.lastPaidPrice || product.averageCost || 0),
+      selected: !unconfirmed,
+      unconfirmed,
     });
   }
-
-  return suggestions.sort((a, b) => a.product.name.localeCompare(b.product.name, 'pt-BR'));
+  return suggestions.sort((a, b) => Number(a.unconfirmed) - Number(b.unconfirmed) ||
+    a.product.name.localeCompare(b.product.name, 'pt-BR'));
 }
 
 export interface ParsedWhatsappItem {
@@ -509,96 +540,73 @@ export interface ParsedWhatsappItem {
   quantity: number;
   unit: UnitCode;
   matchedProductId?: string;
+  issue?: string;
 }
 
-/**
- * Parses grocery lists pasted from WhatsApp containing emojis, bullets, and quantities.
- */
-export function parseWhatsappList(rawText: string, products: Product[]): ParsedWhatsappItem[] {
-  const lines = rawText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length >= 2);
+/** Prefer an exact match, and never guess between multiple pantry products. */
+export function findListProduct(name: string, products: Product[], unit?: UnitCode) {
+  const key = normalizeText(name);
+  if (key.length < 2) return undefined;
+  const exact = products.filter((p) => normalizeText(p.name) === key);
+  if (exact.length) return exact.length === 1 ? exact[0] : undefined;
+  const candidates = products.filter((p) =>
+    normalizeText(p.groupKey ?? '') === key || normalizeText(p.name).startsWith(key + ' '));
+  if (unit && candidates.length > 1) {
+    const compatible = candidates.filter(p => areUnitsCompatible(unit, p.unit));
+    if (compatible.length === 1) return compatible[0];
+  }
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
 
+export function parseWhatsappList(rawText: string, products: Product[]): ParsedWhatsappItem[] {
   const results: ParsedWhatsappItem[] = [];
   const unitAliases: Record<string, UnitCode> = {
-    kg: 'kg',
-    kilo: 'kg',
-    quilo: 'kg',
-    quilos: 'kg',
-    g: 'g',
-    gr: 'g',
-    grama: 'g',
-    gramas: 'g',
-    l: 'L',
-    lt: 'L',
-    litro: 'L',
-    litros: 'L',
-    ml: 'ml',
-    un: 'un',
-    und: 'un',
-    unid: 'un',
-    unidade: 'un',
-    unidades: 'un',
-    pct: 'un',
-    pacote: 'un',
-    pacotes: 'un',
-    cx: 'un',
-    caixa: 'un',
-    rolo: 'rolo',
-    rolos: 'rolo',
-    dz: 'dz',
-    duzia: 'dz',
-    dúzia: 'dz',
-    m: 'm',
-    metro: 'm',
-    metros: 'm',
-    cm: 'cm',
+    kg: 'kg', kilo: 'kg', kilos: 'kg', quilo: 'kg', quilos: 'kg',
+    g: 'g', gr: 'g', grama: 'g', gramas: 'g',
+    l: 'L', lt: 'L', litro: 'L', litros: 'L', ml: 'ml',
+    un: 'un', und: 'un', unid: 'un', unidade: 'un', unidades: 'un',
+    rolo: 'rolo', rolos: 'rolo', dz: 'dz', duzia: 'dz', duzias: 'dz',
+    m: 'm', metro: 'm', metros: 'm', cm: 'cm',
   };
 
-  for (const raw of lines) {
-    // Remove leading bullets, checkboxes, emojis
+  for (const raw of rawText.split(/\r?\n/)) {
     const stripped = raw
+      .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '')
       .replace(/^[\s\-*•·✅☑☐✓✔▪▸►]+/gu, '')
-      .replace(/\p{Extended_Pictographic}/gu, '')
+      .replace(/^(?:um|uma)\s+/i, '1 ')
+      .replace(/^(?=pacote\b|pct\b|caixa\b|cx\b)/i, '1 ')
       .trim();
-    if (!stripped) continue;
-
-    let quantity = 1;
-    let unit: UnitCode = 'un';
-    let name = stripped;
-
-    // Pattern 1: "2 kg arroz" or "12L leite" or "3x café"
-    const mStart = stripped.match(/^(\d+(?:[.,]\d+)?)\s*(x|×|kg|kilos?|quilos?|g|gr|gramas?|l|lt|litros?|ml|un|und|unid|unidades?|pct|pacotes?|cx|caixas?|rolos?|dz|d[úu]zia|m|metros?|cm)?\b\s*(?:de\s+)?(.+)$/i);
-    // Pattern 2: "Arroz 5kg" or "Leite - 12 L"
-    const mEnd = stripped.match(/^(.+?)[\s\-–:]+(\d+(?:[.,]\d+)?)\s*(x|×|kg|kilos?|quilos?|g|gr|gramas?|l|lt|litros?|ml|un|und|unid|unidades?|pct|pacotes?|cx|caixas?|rolos?|dz|d[úu]zia|m|metros?|cm)?$/i);
-
-    if (mStart && mStart[3] && mStart[3].trim().length >= 2) {
-      quantity = parseNumberBR(mStart[1]) || 1;
-      const uRaw = (mStart[2] || '').toLowerCase();
-      unit = unitAliases[uRaw] ?? 'un';
-      name = mStart[3].trim();
-    } else if (mEnd && mEnd[1] && mEnd[1].trim().length >= 2) {
-      name = mEnd[1].trim();
-      quantity = parseNumberBR(mEnd[2]) || 1;
-      const uRaw = (mEnd[3] || '').toLowerCase();
-      unit = unitAliases[uRaw] ?? 'un';
+    if (stripped.length < 2) continue;
+    const start = stripped.match(/^(\d+(?:[.,]\d+)?)\s*(x|×|kg|kilos?|quilos?|g|gr|gramas?|l|lt|litros?|ml|un|und|unid|unidades?|pct|pacotes?|cx|caixas?|rolos?|dz|d[úu]zias?|m|metros?|cm)?(?=\s|$)\s*(?:de\s+)?(.+)$/i);
+    const end = stripped.match(/^(.+?)[\s\-–:]+(\d+(?:[.,]\d+)?)\s*(x|×|kg|kilos?|quilos?|g|gr|gramas?|l|lt|litros?|ml|un|und|unid|unidades?|pct|pacotes?|cx|caixas?|rolos?|dz|d[úu]zias?|m|metros?|cm)?$/i);
+    const name = (start?.[3] ?? end?.[1] ?? stripped).trim();
+    if (!name) continue;
+    const token = normalizeText(start?.[2] || end?.[3] || '');
+    const matched = findListProduct(name, products, unitAliases[token]);
+    let quantity = parseNumberBR(start?.[1] ?? end?.[2] ?? '1');
+    let unit: UnitCode = unitAliases[token] ?? 'un';
+    let issue: string | undefined;
+    const packageCount = ['pacote', 'pacotes', 'pct', 'caixa', 'caixas', 'cx'].includes(token);
+    if (packageCount || (!unitAliases[token] && matched && !['un', 'rolo', 'dz'].includes(matched.unit))) {
+      if (matched && matched.packageSize > 0 && (matched.unit !== 'un' || matched.packageSize > 1)) {
+        quantity *= matched.packageSize;
+        unit = matched.unit;
+      } else {
+        issue = 'Qual o tamanho da embalagem? Informe o total na mensagem, por exemplo, 500 g.';
+      }
     }
-
-    const normName = normalizeText(name);
-    const matched = products.find((p) => {
-      const pn = normalizeText(p.name);
-      return pn === normName || pn.includes(normName) || normName.includes(pn);
-    });
-
-    results.push({
-      name: name.charAt(0).toUpperCase() + name.slice(1),
-      quantity: Math.max(0.01, quantity),
-      unit: matched ? (unit === 'un' ? matched.unit : unit) : unit,
-      matchedProductId: matched?.id,
-    });
+    if (quantity <= 0) issue = 'Informe uma quantidade acima de zero.';
+    if (matched && !issue) {
+      try {
+        quantity = convertQuantity(quantity, unit, matched.unit);
+        unit = matched.unit;
+      } catch {
+        issue = 'Medida incompatível. Informe a quantidade em ' + matched.unit + ' ou em uma medida equivalente.';
+      }
+    }
+    results.push({ name: name.charAt(0).toUpperCase() + name.slice(1), quantity, unit,
+      matchedProductId: matched?.id, issue });
   }
-
   return results;
 }
 
@@ -610,6 +618,8 @@ export interface SupermarketBasketComparison {
   coveragePct: number;
   lastUpdatedDate: string | null;
   commonBasketTotal: number;
+  travelCost: number;
+  tripTotal: number;
 }
 
 /**
@@ -621,19 +631,29 @@ export function compareListAcrossSupermarkets(
   products: Product[],
   supermarkets: Supermarket[],
   priceRecords: PriceRecord[],
+  costs: Record<string, number> = {},
 ): {
   comparisons: SupermarketBasketComparison[];
   commonProductIds: string[];
+  fullCoverage: boolean;
+  savings: number | null;
   cheapestByProduct: Array<{ productName: string; supermarketName: string; normalizedPrice: number; unitLabel: string }>;
 } {
-  const linkedItems = items.filter((i) => i.productId);
+  const pending = items.filter((i) => !i.checked && !i.unavailable && !i.deferred);
+  const linkedItems = pending.filter((i) => i.productId);
   if (linkedItems.length === 0 || supermarkets.length === 0) {
-    return { comparisons: [], commonProductIds: [], cheapestByProduct: [] };
+    return { comparisons: [], commonProductIds: [], cheapestByProduct: [], fullCoverage: false, savings: null };
   }
 
   // Latest price per (supermarketId, productId)
   const latestMap = new Map<string, PriceRecord>();
-  const sortedRecs = [...priceRecords].sort((a, b) => b.date.localeCompare(a.date));
+  const today = todayISO();
+  const sortedRecs = priceRecords.filter(r => {
+    const ref = FAMILY_BASE_MULTIPLIER[r.normalizedUnit as ReferenceUnit];
+    const age = daysBetween(r.date, today);
+    return ref && age >= 0 && age <= 90 && Number.isFinite(r.normalizedPrice) && r.normalizedPrice > 0 &&
+      linkedItems.some(i => i.productId === r.productId && getUnitFamily(i.unit) === ref.family);
+  }).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt?.localeCompare(a.createdAt));
   for (const r of sortedRecs) {
     if (!r.supermarketId) continue;
     const key = `${r.supermarketId}__${r.productId}`;
@@ -657,12 +677,13 @@ export function compareListAcrossSupermarkets(
     let estimatedTotal = 0;
     let commonBasketTotal = 0;
     let knownCount = 0;
-    let unknownCount = 0;
+    let unknownCount = pending.length - linkedItems.length;
     let lastUpdatedDate: string | null = null;
 
     for (const item of linkedItems) {
       const rec = latestMap.get(`${market.id}__${item.productId}`);
-      if (!rec) {
+      if (!rec || !Number.isFinite(item.quantity) || item.quantity <= 0 ||
+          FAMILY_BASE_MULTIPLIER[rec.normalizedUnit as ReferenceUnit].family !== getUnitFamily(item.unit)) {
         unknownCount++;
         continue;
       }
@@ -670,29 +691,27 @@ export function compareListAcrossSupermarkets(
       if (!lastUpdatedDate || rec.date > lastUpdatedDate) {
         lastUpdatedDate = rec.date;
       }
-      const norm = normalizeUnitPrice(item.quantity, 1, 1, item.unit);
-      const refMeta =
-        norm.refUnit === 'kg' || norm.refUnit === 'L'
-          ? 1000
-          : norm.refUnit === '100 g' || norm.refUnit === '100 ml'
-            ? 100
-            : 1;
-      const itemCost = (rec.normalizedPrice / refMeta) * norm.totalBaseAmount;
+      const basis = FAMILY_BASE_MULTIPLIER[rec.normalizedUnit as ReferenceUnit].baseAmount;
+      const itemCost = Math.round(rec.normalizedPrice * convertToBase(item.quantity, item.unit) / basis * 100) / 100;
       estimatedTotal += itemCost;
       if (item.productId && commonProductIds.includes(item.productId)) {
         commonBasketTotal += itemCost;
       }
     }
 
-    const totalItems = linkedItems.length;
+    const totalItems = pending.length;
+    const travel = costs[market.id] ?? market.travelCost ?? 0;
+    const travelCost = Number.isFinite(travel) ? Math.max(0, Number(travel.toFixed(2))) : 0;
     return {
       supermarket: market,
-      estimatedTotal,
+      estimatedTotal: Number(estimatedTotal.toFixed(2)),
+      travelCost,
+      tripTotal: Number((commonBasketTotal + travelCost).toFixed(2)),
       knownCount,
       unknownCount,
       coveragePct: totalItems > 0 ? (knownCount / totalItems) * 100 : 0,
       lastUpdatedDate,
-      commonBasketTotal,
+      commonBasketTotal: Number(commonBasketTotal.toFixed(2)),
     };
   });
 
@@ -706,24 +725,36 @@ export function compareListAcrossSupermarkets(
   for (const item of linkedItems) {
     const product = products.find((p) => p.id === item.productId);
     if (!product) continue;
-    const recs = sortedRecs.filter((r) => r.productId === product.id);
+    const ref = defaultReferenceUnit(item.unit);
+    const recs = activeMarkets.flatMap(market => {
+      const record = latestMap.get(`${market.id}__${product.id}`);
+      if (!record) return [];
+      const source = FAMILY_BASE_MULTIPLIER[record.normalizedUnit as ReferenceUnit];
+      if (source.family !== getUnitFamily(item.unit)) return [];
+      return [{ ...record, normalizedPrice: record.normalizedPrice * FAMILY_BASE_MULTIPLIER[ref].baseAmount / source.baseAmount }];
+    });
     if (recs.length === 0) continue;
     const best = recs.reduce((b, r) => (r.normalizedPrice < b.normalizedPrice ? r : b), recs[0]);
     cheapestByProduct.push({
       productName: product.name,
       supermarketName: best.supermarketName,
       normalizedPrice: best.normalizedPrice,
-      unitLabel: best.normalizedUnit,
+      unitLabel: ref,
     });
   }
 
+  comparisons.sort((a, b) => {
+    if (a.knownCount === 0 && b.knownCount > 0) return 1;
+    if (b.knownCount === 0 && a.knownCount > 0) return -1;
+    if (commonProductIds.length > 0) return a.tripTotal - b.tripTotal;
+    return a.supermarket.name.localeCompare(b.supermarket.name, 'pt-BR');
+  });
+  const priced = comparisons.filter(m => m.knownCount > 0);
+  const fullCoverage = priced.length >= 2 && priced.every(m => m.unknownCount === 0);
   return {
-    comparisons: comparisons.sort((a, b) => {
-      if (a.knownCount === 0 && b.knownCount > 0) return 1;
-      if (b.knownCount === 0 && a.knownCount > 0) return -1;
-      if (commonProductIds.length > 0) return a.commonBasketTotal - b.commonBasketTotal;
-      return a.estimatedTotal - b.estimatedTotal;
-    }),
+    comparisons,
+    fullCoverage,
+    savings: fullCoverage ? Number((priced[1].tripTotal - priced[0].tripTotal).toFixed(2)) : null,
     commonProductIds,
     cheapestByProduct,
   };

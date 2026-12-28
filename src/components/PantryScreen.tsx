@@ -11,7 +11,8 @@ import {
   Star,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { addToShoppingList, db, recordStockMovement } from '../db/database.ts';
+import { db, recordStockMovement } from '../db/database.ts';
+import { completeRestock, estimatedTotal } from './pantryActions.ts';
 import { computeProductSummary } from '../lib/calculations.ts';
 import { formatBRL, formatQty, normalizeText } from '../lib/format.ts';
 import type {
@@ -50,6 +51,7 @@ type SortOption =
   | 'updated_desc';
 
 export function PantryScreen({
+  initialFilter,
   products,
   categories,
   locations,
@@ -63,6 +65,7 @@ export function PantryScreen({
   onScanNotFound,
   onToast,
 }: {
+  initialFilter?: 'low' | 'empty' | 'expiring';
   products: Product[];
   categories: Category[];
   locations: StorageLocation[];
@@ -78,7 +81,7 @@ export function PantryScreen({
 }) {
   const [search, setSearch] = useState('');
   const [selectedLoc, setSelectedLoc] = useState('all');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>(initialFilter ?? 'all');
   const [sortBy, setSortBy] = useState<SortOption>('name');
   const [scannerOpen, setScannerOpen] = useState(false);
 
@@ -103,10 +106,10 @@ export function PantryScreen({
     const lowCount = enriched.filter((e) => e.summary.status === 'low' || e.summary.status === 'critical').length;
     const emptyCount = enriched.filter((e) => e.summary.status === 'empty').length;
     const expiringCount = enriched.filter(
-      (e) => e.summary.daysToExpiry !== null && e.summary.daysToExpiry <= 15 && e.summary.totalStock > 0,
+      (e) => e.summary.daysToExpiry !== null && e.summary.daysToExpiry >= 0 && e.summary.daysToExpiry <= 15 && e.summary.availableStock > 0,
     ).length;
-    const totalValue = enriched.reduce((s, e) => s + e.summary.estimatedValue, 0);
-    const restockCost = enriched.reduce((s, e) => s + e.summary.restockEstimatedCost, 0);
+    const totalValue = estimatedTotal(enriched.filter((e) => e.summary.estimatedAvailableStock > 0).map((e) => e.summary.estimatedValue));
+    const restockCost = estimatedTotal(enriched.filter((e) => e.summary.restockNeededQty > 0).map((e) => e.summary.restockEstimatedCost));
     return { okCount, lowCount, emptyCount, expiringCount, totalValue, restockCost };
   }, [enriched]);
 
@@ -128,13 +131,13 @@ export function PantryScreen({
         case 'empty':
           return summary.status === 'empty';
         case 'expiring':
-          return summary.daysToExpiry !== null && summary.daysToExpiry >= 0 && summary.daysToExpiry <= 15;
+          return summary.availableStock > 0 && summary.daysToExpiry !== null && summary.daysToExpiry >= 0 && summary.daysToExpiry <= 15;
         case 'expired':
-          return summary.daysToExpiry !== null && summary.daysToExpiry < 0;
+          return summary.expiredStock > 0;
         case 'favorites':
           return product.isFavorite;
         case 'unconfirmed':
-          return product.stockConfidence !== 'confirmed';
+          return summary.status === 'unknown' || summary.isEstimated;
         case 'in_list':
           return listProductIds.has(product.id);
         default:
@@ -211,13 +214,11 @@ export function PantryScreen({
   };
 
   const quickAddToList = async (product: Product, needed: number) => {
-    await addToShoppingList({
-      listId: settings.activeListId || 'list_principal',
-      product,
-      quantity: needed > 0 ? Number(needed.toFixed(2)) : product.packageSize || 1,
-      reason: 'Reposição rápida pela despensa',
-    });
-    onToast(`${product.name} adicionado à lista.`);
+    const targetQty = needed || product.packageSize || 1;
+    const count = await completeRestock(settings.activeListId || 'list_principal', [{
+      product, targetQty, reason: 'Reposição rápida pela despensa',
+    }]);
+    onToast(count ? `${product.name} adicionado à lista.` : 'A lista já cobre o necessário.');
   };
 
   return (
@@ -229,7 +230,7 @@ export function PantryScreen({
             Despensa virtual
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-            {products.length} produtos · Valor: {formatBRL(topStats.totalValue)} · Recompor ideal: {formatBRL(topStats.restockCost)}
+            {products.length} produtos · Em casa: {topStats.totalValue} · Reposição: {topStats.restockCost}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -409,7 +410,7 @@ export function PantryScreen({
               {settings.pantryViewMode === 'cards' ? (
                 <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
                   {group.items.map(({ product, summary, category }) => {
-                    const expired = summary.daysToExpiry !== null && summary.daysToExpiry < 0;
+                    const expired = summary.expiredStock > 0;
                     const expiringSoon =
                       summary.daysToExpiry !== null && summary.daysToExpiry >= 0 && summary.daysToExpiry <= 7;
                     return (
@@ -443,7 +444,7 @@ export function PantryScreen({
                           </p>
 
                           <p className="mt-2 text-xs font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                            {formatQty(summary.estimatedAvailableStock, product.unit)}
+                            {summary.status === 'unknown' ? 'A conferir' : formatQty(summary.estimatedAvailableStock, product.unit)}
                             {product.idealStock > 0 && ` de ${formatQty(product.idealStock, product.unit)}`}
                           </p>
 
@@ -453,11 +454,8 @@ export function PantryScreen({
 
                           <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5">
                             <p className="truncate">
-                              {summary.daysRemaining !== null
-                                ? `Dura ~${Math.round(summary.daysRemaining)} dia(s)`
-                                : summary.isEstimated
-                                  ? 'Estoque estimado'
-                                  : 'Confirmado'}
+                              {summary.status === 'unknown' ? 'Sem contagem' : summary.isEstimated ? 'Estimado' : 'Contado'}
+                              {summary.daysRemaining !== null && ` · ~${Math.round(summary.daysRemaining)} d`}
                             </p>
                             {(expired || expiringSoon) && (
                               <p className={expired ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'text-amber-600 dark:text-amber-400 font-medium'}>
@@ -471,6 +469,7 @@ export function PantryScreen({
                           <button
                             type="button"
                             onClick={() => quickAdjust(product, -1)}
+                            disabled={summary.estimatedAvailableStock <= 0}
                             className="min-h-[38px] flex items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
                             aria-label={`Diminuir ${product.name}`}
                           >
@@ -521,7 +520,8 @@ export function PantryScreen({
                             {product.name}
                           </p>
                           <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                            {formatQty(summary.estimatedAvailableStock, product.unit)}
+                            {summary.status === 'unknown' ? 'A conferir' :
+                              (summary.isEstimated ? 'Estimado ' : 'Contado ') + formatQty(summary.estimatedAvailableStock, product.unit)}
                             {summary.daysRemaining !== null ? ` · ~${Math.round(summary.daysRemaining)} d` : ''}
                           </p>
                           <div className="mt-1 max-w-[160px]">
