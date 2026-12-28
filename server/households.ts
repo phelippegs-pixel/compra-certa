@@ -2,7 +2,10 @@ import express from 'express';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { and, eq, sql } from 'drizzle-orm';
 import postgres from 'postgres';
+import { getDb, hasCloudSqlConfig } from '../src/db/index.ts';
+import { compraCertaHouses } from '../src/db/schema.ts';
 import { validSnapshot, type Revision, type Snapshot } from '../src/lib/household.ts';
 
 type Store = {
@@ -11,10 +14,64 @@ type Store = {
   update: (id: string, expected: number, data: Snapshot) => Promise<boolean>;
 };
 
+export function drizzlePostgresStore(): Store {
+  return {
+    async get(id, known) {
+      try {
+        const db = getDb();
+        const rows = await db
+          .select({
+            revision: compraCertaHouses.revision,
+            payload: sql<string | null>`CASE WHEN ${compraCertaHouses.revision} <> ${known} THEN ${compraCertaHouses.payload} END`,
+          })
+          .from(compraCertaHouses)
+          .where(eq(compraCertaHouses.id, id));
+        const row = rows[0];
+        if (!row) return null;
+        return row.payload ? { revision: row.revision, data: JSON.parse(row.payload) } : 'unchanged';
+      } catch (error) {
+        console.error('Household read failed:', error);
+        throw new Error('A base da casa está indisponível. As alterações continuam neste aparelho.', { cause: error });
+      }
+    },
+    async create(id, data) {
+      try {
+        const db = getDb();
+        await db.insert(compraCertaHouses).values({
+          id,
+          revision: 1,
+          payload: JSON.stringify(data),
+        });
+      } catch (error) {
+        console.error('Household create failed:', error);
+        throw new Error('A base da casa está indisponível. As alterações continuam neste aparelho.', { cause: error });
+      }
+    },
+    async update(id, expected, data) {
+      try {
+        const db = getDb();
+        const result = await db
+          .update(compraCertaHouses)
+          .set({
+            revision: sql`${compraCertaHouses.revision} + 1`,
+            payload: JSON.stringify(data),
+            updatedAt: sql`now()`,
+          })
+          .where(and(eq(compraCertaHouses.id, id), eq(compraCertaHouses.revision, expected)))
+          .returning({ revision: compraCertaHouses.revision });
+        return result.length === 1;
+      } catch (error) {
+        console.error('Household update failed:', error);
+        throw new Error('A base da casa está indisponível. As alterações continuam neste aparelho.', { cause: error });
+      }
+    },
+  };
+}
+
 function postgresStore(url: string): Store {
-  const sql = postgres(url, { max: 3, idle_timeout: 30, connect_timeout: 8 });
+  const sqlClient = postgres(url, { max: 3, idle_timeout: 30, connect_timeout: 8 });
   let ready: Promise<unknown> | undefined;
-  const init = () => ready ??= Promise.resolve(sql`
+  const init = () => ready ??= Promise.resolve(sqlClient`
     CREATE TABLE IF NOT EXISTS compra_certa_houses (
       id text PRIMARY KEY, revision integer NOT NULL, payload text NOT NULL,
       updated_at timestamptz NOT NULL DEFAULT now()
@@ -22,18 +79,18 @@ function postgresStore(url: string): Store {
   return {
     async get(id, known) {
       await init();
-      const [row] = await sql`SELECT revision, CASE WHEN revision <> ${known} THEN payload END AS payload
+      const [row] = await sqlClient`SELECT revision, CASE WHEN revision <> ${known} THEN payload END AS payload
         FROM compra_certa_houses WHERE id = ${id}`;
       if (!row) return null;
       return row.payload ? { revision: row.revision, data: JSON.parse(row.payload) } : 'unchanged';
     },
     async create(id, data) {
       await init();
-      await sql`INSERT INTO compra_certa_houses (id,revision,payload) VALUES (${id},1,${JSON.stringify(data)})`;
+      await sqlClient`INSERT INTO compra_certa_houses (id,revision,payload) VALUES (${id},1,${JSON.stringify(data)})`;
     },
     async update(id, expected, data) {
       await init();
-      const result = await sql`UPDATE compra_certa_houses
+      const result = await sqlClient`UPDATE compra_certa_houses
         SET revision = revision + 1, payload = ${JSON.stringify(data)}, updated_at = now()
         WHERE id = ${id} AND revision = ${expected} RETURNING revision`;
       return result.length === 1;
@@ -72,6 +129,7 @@ export function directoryStore(dir: string): Store {
 }
 
 function configuredStore() {
+  if (hasCloudSqlConfig()) return drizzlePostgresStore();
   if (process.env.DATABASE_URL) return postgresStore(process.env.DATABASE_URL);
   if (process.env.CC_DATA_DIR) return directoryStore(process.env.CC_DATA_DIR);
   if (process.env.NODE_ENV === 'production' || process.env.K_SERVICE) return null;
@@ -84,7 +142,12 @@ export function householdRouter(store: Store | null = configuredStore()) {
   // The private code acts as a bearer credential. No data or codes in URLs or logs.
   router.use((_req, res, next) => {
     res.set('Cache-Control', 'no-store');
-    if (!store) { res.status(503).json({ error: 'Configure DATABASE_URL ou CC_DATA_DIR no servidor para compartilhar a casa.' }); return; }
+    if (!store) {
+      res.status(503).json({
+        error: 'A sincronização da casa não está configurada neste servidor. As alterações continuam salvas neste aparelho.',
+      });
+      return;
+    }
     next();
   });
   router.use(express.json({ limit: '40mb' }));
