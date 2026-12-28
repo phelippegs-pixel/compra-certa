@@ -1,7 +1,5 @@
 import {
   ArrowLeft,
-  CheckCircle2,
-  Cloud,
   Database,
   Download,
   Moon,
@@ -14,6 +12,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { HouseholdPanel, type useHousehold } from './Household.tsx';
 import {
   clearAllLocalData,
   clearDemoDataOnly,
@@ -51,7 +50,7 @@ export function SettingsScreen({
   locations,
   supermarkets,
   familyMembers,
-  pendingSyncCount,
+  house,
   onBack,
   onToast,
 }: {
@@ -60,7 +59,7 @@ export function SettingsScreen({
   locations: StorageLocation[];
   supermarkets: Supermarket[];
   familyMembers: FamilyMember[];
-  pendingSyncCount: number;
+  house: ReturnType<typeof useHousehold>;
   onBack: () => void;
   onToast: (msg: string, tone?: 'success' | 'warning' | 'error' | 'info') => void;
 }) {
@@ -82,6 +81,7 @@ export function SettingsScreen({
   const [newMember, setNewMember] = useState('');
 
   const [offlineStatusMsg, setOfflineStatusMsg] = useState<string | null>(null);
+  const [offlineOk, setOfflineOk] = useState(false);
   const [preparingOffline, setPreparingOffline] = useState(false);
   const [storageInfo, setStorageInfo] = useState({ usageBytes: 0, quotaBytes: 0, persisted: false });
   const [showIOSGuide, setShowIOSGuide] = useState(false);
@@ -90,22 +90,33 @@ export function SettingsScreen({
     getStorageEstimate().then(setStorageInfo);
   }, []);
 
+  // If the other phone edits a preference, refresh only the field that changed.
+  useEffect(() => setGreetingName(settings.greetingName), [settings.greetingName]);
+  useEffect(() => setBudgetInput(String(settings.defaultBudget).replace('.', ',')), [settings.defaultBudget]);
+  useEffect(() => setGreenThresh(String(settings.stockGreenThreshold)), [settings.stockGreenThreshold]);
+  useEffect(() => setYellowThresh(String(settings.stockYellowThreshold)), [settings.stockYellowThreshold]);
+  useEffect(() => setCheapPct(String(settings.priceCheapPct)), [settings.priceCheapPct]);
+  useEffect(() => setExpPct(String(settings.priceExpensivePct)), [settings.priceExpensivePct]);
+  useEffect(() => setSafetyDays(String(settings.safetyStockDays)), [settings.safetyStockDays]);
+
   const handleSavePrefs = async (e: React.FormEvent) => {
     e.preventDefault();
     const budgetVal = Math.max(0, parseNumberBR(budgetInput));
-    await db.settings.update('main', {
-      greetingName: greetingName.trim() || 'Família',
-      defaultBudget: budgetVal,
-      stockGreenThreshold: Math.max(20, Math.min(95, Number(greenThresh) || 40)),
-      stockYellowThreshold: Math.max(5, Math.min(50, Number(yellowThresh) || 15)),
-      priceCheapPct: Math.max(1, Math.min(50, Number(cheapPct) || 10)),
-      priceExpensivePct: Math.max(1, Math.min(50, Number(expPct) || 10)),
-      safetyStockDays: Math.max(0, Math.min(30, Number(safetyDays) || 3)),
-    });
-    await db.monthlyBudgets.put({
-      monthKey: currentMonthKey(),
-      amount: budgetVal,
-      updatedAt: new Date().toISOString(),
+    await db.transaction('rw', db.settings, db.monthlyBudgets, async () => {
+      await db.settings.update('main', {
+        greetingName: greetingName.trim() || 'Família',
+        defaultBudget: budgetVal,
+        stockGreenThreshold: Math.max(20, Math.min(95, Number(greenThresh) || 40)),
+        stockYellowThreshold: Math.max(5, Math.min(50, Number(yellowThresh) || 15)),
+        priceCheapPct: Math.max(1, Math.min(50, Number(cheapPct) || 10)),
+        priceExpensivePct: Math.max(1, Math.min(50, Number(expPct) || 10)),
+        safetyStockDays: Math.max(0, Math.min(30, Number(safetyDays))),
+      });
+      await db.monthlyBudgets.put({
+        monthKey: currentMonthKey(),
+        amount: budgetVal,
+        updatedAt: new Date().toISOString(),
+      });
     });
     onToast('Preferências salvas.');
   };
@@ -115,6 +126,7 @@ export function SettingsScreen({
     setOfflineStatusMsg(null);
     const result = await prepareAppForOfflineMarket();
     setOfflineStatusMsg(result.message);
+    setOfflineOk(result.ok);
     setPreparingOffline(false);
     getStorageEstimate().then(setStorageInfo);
     onToast(result.message, result.ok ? 'success' : 'warning');
@@ -134,6 +146,7 @@ export function SettingsScreen({
 
   const handleImportJSON = async (file?: File | null) => {
     if (!file) return;
+    if (house.state && !window.confirm('Os dados restaurados serão compartilhados com os outros celulares da casa. Continuar?')) return;
     try {
       const text = await file.text();
       const res = await importDatabaseJSON(text);
@@ -158,6 +171,8 @@ export function SettingsScreen({
         <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Configurações</h1>
       </div>
 
+      <HouseholdPanel house={house} />
+
       {/* Offline & Market Prep Card */}
       <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5 space-y-3">
         <div className="flex items-center justify-between gap-3">
@@ -166,7 +181,7 @@ export function SettingsScreen({
               Uso offline e sincronização
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {isOnline ? 'Conectado' : 'Sem internet (modo offline)'} · {pendingSyncCount} alteração(ões) pendente(s)
+              {isOnline ? 'Conectado' : 'Sem internet (modo offline)'} · {house.status}
               {settings.lastOfflineReadyAt ? ` · Preparado em ${formatDateTimeBR(settings.lastOfflineReadyAt)}` : ''}
             </p>
           </div>
@@ -184,8 +199,7 @@ export function SettingsScreen({
         </button>
 
         {offlineStatusMsg && (
-          <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <p role="status" className={'text-xs font-medium ' + (offlineOk ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-800 dark:text-amber-300')}>
             {offlineStatusMsg}
           </p>
         )}
@@ -300,14 +314,23 @@ export function SettingsScreen({
       {/* Family Members */}
       <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5 space-y-3">
         <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Integrantes da família</h2>
+        <p className="text-xs text-slate-500 dark:text-slate-400">Toque no nome para editar. Use nomes diferentes para dividir a lista entre vocês.</p>
         <div className="flex flex-wrap gap-2">
           {familyMembers.map((m) => (
             <span key={m.id} className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-medium">
-              {m.name}
+              <button type="button" className="min-h-9 underline decoration-dotted" aria-label={'Renomear ' + m.name}
+                onClick={async () => {
+                  const name = window.prompt('Nome na lista compartilhada', m.name)?.trim();
+                  if (name) await db.familyMembers.update(m.id, { name });
+                }}>{m.name}</button>
               {m.role !== 'owner' && (
                 <button
                   type="button"
-                  onClick={() => db.familyMembers.delete(m.id)}
+                  aria-label={'Remover ' + m.name}
+                  onClick={() => db.transaction('rw', db.shoppingListItems, db.familyMembers, async () => {
+                    await db.shoppingListItems.where('assignedMemberId').equals(m.id).modify({ assignedMemberId: undefined });
+                    await db.familyMembers.delete(m.id);
+                  })}
                   className="text-slate-400 hover:text-rose-600 cursor-pointer"
                 >
                   ×
@@ -449,7 +472,7 @@ export function SettingsScreen({
           </div>
         </div>
         <p className="text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 rounded-xl p-3">
-          Seus dados ficam salvos diretamente neste aparelho (IndexedDB). Faça backups periódicos em JSON para evitar perdas caso limpe os dados do navegador.
+          {house.state ? 'Os dados da casa também ficam no servidor. O backup inclui as fotos e não contém o código de acesso.' : 'Seus dados ficam neste aparelho. Faça backups em JSON antes de limpar os dados do navegador.'}
         </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -483,12 +506,7 @@ export function SettingsScreen({
           </button>
         </div>
 
-        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-400">
-          <Cloud className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
-          <p>
-            <strong>Sincronização em nuvem (Firebase opcional):</strong> O app funciona 100% localmente sem login. Para compartilhar em tempo real entre celulares da família, configure o Firebase Authentication e Firestore posteriormente.
-          </p>
-        </div>
+
 
         <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap gap-2">
           <button
@@ -532,6 +550,7 @@ export function SettingsScreen({
           <button
             type="button"
             onClick={async () => {
+              if (house.state) { onToast('Desconecte este celular da casa antes de apagar os dados locais.', 'warning'); return; }
               if (window.confirm('Tem certeza que deseja apagar TODOS os dados locais deste aparelho? Esta ação não pode ser desfeita.')) {
                 await clearAllLocalData();
                 onToast('Dados locais apagados.', 'warning');

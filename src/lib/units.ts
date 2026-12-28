@@ -57,7 +57,15 @@ export function convertToBase(amount: number, unit: UnitCode): number {
 }
 
 export function areUnitsCompatible(a: UnitCode, b: UnitCode): boolean {
-  return getUnitFamily(a) === getUnitFamily(b);
+  return Object.hasOwn(UNIT_MAP, a) && Object.hasOwn(UNIT_MAP, b) && getUnitFamily(a) === getUnitFamily(b);
+}
+
+/** Converte o conteúdo, preservando o preço total. Uma dúzia equivale a 12 unidades. */
+export function convertQuantity(amount: number, from: UnitCode, to: UnitCode): number {
+  if (!Number.isFinite(amount) || !areUnitsCompatible(from, to)) {
+    throw new Error(`Não é possível converter ${from} para ${to}. Confira a unidade da embalagem.`);
+  }
+  return convertToBase(amount, from) / UNIT_MAP[to].toBase;
 }
 
 export function defaultReferenceUnit(unit: UnitCode): ReferenceUnit {

@@ -1,5 +1,6 @@
 import { BarChart3, Receipt, Store, TrendingUp } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { db } from '../db/database.ts';
 import {
   Bar,
   BarChart,
@@ -21,11 +22,15 @@ import {
 } from '../lib/calculations.ts';
 import {
   currentMonthKey,
+  daysBetween,
   formatBRL,
   formatDateBR,
   formatPercentBR,
+  formatQty,
   formatUnitPriceBRL,
   monthLabelBR,
+  parseNumberBR,
+  todayISO,
 } from '../lib/format.ts';
 import type {
   AppSettings,
@@ -43,6 +48,37 @@ import type {
 import { EmptyState, PriceTierText } from './UIComponents.tsx';
 
 type HistoryTab = 'finance' | 'prices' | 'markets' | 'purchases';
+
+function TravelCost({ market }: { market: Supermarket }) {
+  const [draft, setDraft] = useState<string>();
+  const [error, setError] = useState('');
+  const save = async () => {
+    if (draft === undefined) return;
+    const input = draft.trim();
+    if (input && !/^\d{1,6}([.,]\d{1,2})?$/.test(input)) {
+      setError('Confira o custo. Use um valor como 5,50.');
+      return;
+    }
+    try {
+      await db.supermarkets.update(market.id, { travelCost: parseNumberBR(input) });
+      setDraft(undefined);
+      setError('');
+    } catch {
+      setError('Não foi possível salvar o custo.');
+    }
+  };
+  return (
+    <label className="flex items-center gap-2 flex-wrap text-xs text-slate-600 dark:text-slate-300">
+      Ida e volta (R$)
+      <input type="text" inputMode="decimal" placeholder="0,00" aria-label={'Deslocamento até ' + market.name}
+        className="min-h-11 px-2 w-24 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent text-base tabular-nums"
+        value={draft ?? market.travelCost?.toFixed(2).replace('.', ',') ?? ''}
+        onChange={event => { setDraft(event.target.value); setError(''); }}
+        onBlur={save} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
+      {error && <span role="alert" className="text-rose-700 dark:text-rose-300">{error}</span>}
+    </label>
+  );
+}
 
 const PIE_COLORS = ['#059669', '#0284c7', '#f59e0b', '#e11d48', '#6366f1', '#14b8a6', '#8b5cf6', '#64748b'];
 
@@ -92,9 +128,11 @@ export function HistoryFinanceScreen({
     const monthPurIds = new Set(monthPurchases.map((p) => p.id));
     const catTotals = new Map<string, number>();
     const prodImpact = new Map<string, { name: string; total: number }>();
+    let pendingPrices = 0;
 
     for (const pi of purchaseItems) {
       if (!monthPurIds.has(pi.purchaseId)) continue;
+      if (pi.pricePending) { pendingPrices++; continue; }
       catTotals.set(pi.categoryId, (catTotals.get(pi.categoryId) ?? 0) + pi.totalPrice);
       const curr = prodImpact.get(pi.productName) ?? { name: pi.productName, total: 0 };
       curr.total += pi.totalPrice;
@@ -145,6 +183,8 @@ export function HistoryFinanceScreen({
     return {
       budget,
       spentMonth,
+      pendingTotals: monthPurchases.filter(p => p.totalPending).length,
+      pendingPrices,
       available: budget - spentMonth,
       categoryData,
       storeData,
@@ -165,8 +205,10 @@ export function HistoryFinanceScreen({
 
   const priceSeries = useMemo(() => {
     if (!activeProduct) return [];
+    const today = todayISO();
     return priceRecords
       .filter((r) => r.productId === activeProduct.id && (marketFilter === 'all' || r.supermarketId === marketFilter))
+      .filter(r => windowDays === 'all' || daysBetween(r.date, today) <= windowDays)
       .sort((a, b) => a.date.localeCompare(b.date))
       .map((r) => ({
         date: formatDateBR(r.date).slice(0, 5),
@@ -174,13 +216,15 @@ export function HistoryFinanceScreen({
         mercado: r.supermarketName,
         tipo: r.sourceType === 'observed' ? 'Observado' : 'Pago',
       }));
-  }, [activeProduct, priceRecords, marketFilter]);
+  }, [activeProduct, priceRecords, marketFilter, windowDays]);
 
   // Supermarket comparison
   const marketComparison = useMemo(
-    () => compareListAcrossSupermarkets(activeListItems.filter((i) => !i.checked), products, supermarkets, priceRecords),
+    () => compareListAcrossSupermarkets(activeListItems, products, supermarkets, priceRecords),
     [activeListItems, products, supermarkets, priceRecords],
   );
+  const { comparisons, commonProductIds, savings } = marketComparison;
+  const commonNames = commonProductIds.map(id => products.find(p => p.id === id)?.name).filter(Boolean);
 
   return (
     <div className="space-y-5">
@@ -228,9 +272,17 @@ export function HistoryFinanceScreen({
       {/* FINANCE TAB */}
       {tab === 'finance' && (
         <div className="space-y-4">
+          {(finance.pendingTotals > 0 || finance.pendingPrices > 0) && (
+            <button type="button" onClick={() => setTab('purchases')}
+              className="block w-full rounded-xl px-4 py-3 text-left text-sm text-amber-900 bg-amber-50 dark:bg-amber-950 dark:text-amber-200">
+              {finance.pendingTotals > 0 && <span className="block">{finance.pendingTotals} compra(s) com total pendente. Os gastos incluem somente valores conhecidos.</span>}
+              {finance.pendingPrices > 0 && <span className="block">{finance.pendingPrices} item(ns) sem preço individual ficaram fora das categorias.</span>}
+              <span className="font-semibold underline">Conferir compras</span>
+            </button>
+          )}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4">
-              <p className="text-xs text-slate-500">Gasto no mês</p>
+              <p className="text-xs text-slate-500">{finance.pendingTotals ? 'Gasto parcial no mês' : 'Gasto no mês'}</p>
               <p className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                 {formatBRL(finance.spentMonth)}
               </p>
@@ -390,19 +442,21 @@ export function HistoryFinanceScreen({
                 <>
                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                     <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4">
-                      <p className="text-xs text-slate-500">Último preço</p>
+                      <p className="text-xs text-slate-500">Último preço pago</p>
                       <p className="mt-1 text-lg font-bold font-mono tabular-nums">
                         {priceAnalytics.lastPaid ? formatUnitPriceBRL(priceAnalytics.lastPaid, priceAnalytics.normalizedUnit) : '—'}
                       </p>
+                      {priceAnalytics.lastPaidDate && <p className="text-xs text-slate-500">{formatDateBR(priceAnalytics.lastPaidDate)}</p>}
                       <PriceTierText tier={priceAnalytics.lastPaid ? priceAnalytics.classify(priceAnalytics.lastPaid) : 'none'} />
                     </div>
                     <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4">
-                      <p className="text-xs text-slate-500">Mediana (90 dias)</p>
+                      <p className="text-xs text-slate-500">Mediana da casa (90 dias)</p>
                       <p className="mt-1 text-lg font-bold font-mono tabular-nums">
                         {priceAnalytics.median90 ? formatUnitPriceBRL(priceAnalytics.median90, priceAnalytics.normalizedUnit) : '—'}
                       </p>
                       <p className="text-xs text-slate-500">
-                        Confiança: {priceAnalytics.confidence === 'high' ? 'Alta' : priceAnalytics.confidence === 'medium' ? 'Média' : priceAnalytics.confidence === 'low' ? 'Baixa' : 'Sem dados'}
+                        {priceAnalytics.paidCount90} {priceAnalytics.paidCount90 === 1 ? 'preço pago' : 'preços pagos'} em todos os mercados.
+                        {priceAnalytics.paidCount90 < 2 && ' Mínimo de 2 para comparar.'}
                       </p>
                     </div>
                     <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4">
@@ -457,7 +511,7 @@ export function HistoryFinanceScreen({
       {/* MARKETS TAB */}
       {tab === 'markets' && (
         <div className="space-y-4">
-          {marketComparison.comparisons.length === 0 ? (
+          {comparisons.length === 0 ? (
             <EmptyState
               icon={Store}
               title="Sem base suficiente para comparar mercados"
@@ -465,35 +519,51 @@ export function HistoryFinanceScreen({
             />
           ) : (
             <>
+              <section aria-live="polite" className="rounded-2xl p-4 space-y-2 text-sm bg-emerald-50 text-emerald-950 dark:bg-emerald-950 dark:text-emerald-100">
+                <h2 className="font-bold text-base">Vale o deslocamento?</h2>
+                {savings !== null ? savings > 0 ? (
+                  <p>Com a ida e volta, a lista sai <strong>{formatBRL(savings)} mais barata em {comparisons[0].supermarket.name}</strong> do que em {comparisons[1].supermarket.name}.</p>
+                ) : (
+                  <p>Mesmo custo para a lista completa em {comparisons[0].supermarket.name} e {comparisons[1].supermarket.name}, incluindo o trajeto.</p>
+                ) : commonProductIds.length ? (
+                  <p>Faltam preços para comparar a lista inteira. Os valores com trajeto incluem apenas os produtos em comum.</p>
+                ) : (
+                  <p>Sem cesta em comum. Registre preços dos mesmos produtos em pelo menos dois mercados.</p>
+                )}
+                {commonNames.length > 0 && <details className="text-xs">
+                  <summary className="cursor-pointer">{commonNames.length} {commonNames.length === 1 ? 'produto em comum' : 'produtos em comum'}</summary>
+                  <p className="mt-1">{commonNames.join(' · ')}</p>
+                </details>}
+                <p className="text-xs">Usamos o preço mais recente de cada item nos últimos 90 dias. Se deixar o trajeto em branco, o custo considerado será R$ 0,00.</p>
+              </section>
               <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
-                {marketComparison.comparisons.map((mc, idx) => (
-                  <div key={mc.supermarket.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        {idx === 0 && mc.knownCount > 0 ? 'Menor estimado · ' : ''}
-                        {mc.supermarket.name}
-                      </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                        Cobertura: {formatPercentBR(mc.coveragePct, 0)} ({mc.knownCount} conhecidos, {mc.unknownCount} sem preço)
-                        {mc.lastUpdatedDate ? ` · Atualizado em ${formatDateBR(mc.lastUpdatedDate)}` : ''}
-                      </p>
-                    </div>
-                    <div className="sm:text-right">
-                      <p className="font-mono font-bold tabular-nums text-base text-slate-900 dark:text-slate-100">
-                        {mc.knownCount > 0 ? formatBRL(mc.estimatedTotal) : 'Sem referência'}
-                      </p>
-                      {marketComparison.commonProductIds.length > 0 && mc.knownCount > 0 && (
-                        <p className="text-xs text-emerald-700 dark:text-emerald-400 tabular-nums">
-                          Cesta comum ({marketComparison.commonProductIds.length} itens): {formatBRL(mc.commonBasketTotal)}
+                {comparisons.map(mc => (
+                  <section key={mc.supermarket.id} className="p-4 space-y-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold break-words">{mc.supermarket.name}</h3>
+                        <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                          {formatPercentBR(mc.coveragePct, 0)} da lista · {mc.knownCount} com preço · {mc.unknownCount} sem preço
+                          {mc.lastUpdatedDate && <span className="block">Último registro em {formatDateBR(mc.lastUpdatedDate)}</span>}
                         </p>
-                      )}
+                      </div>
+                      <div className="sm:text-right">
+                        <p className="text-xs text-slate-500 dark:text-slate-400">{mc.unknownCount ? 'Subtotal conhecido' : 'Lista completa'}</p>
+                        <strong className="font-mono tabular-nums">{mc.knownCount ? formatBRL(mc.estimatedTotal) : 'Sem referência'}</strong>
+                      </div>
                     </div>
-                  </div>
+                    {mc.knownCount > 0 && <div className="flex flex-wrap items-center justify-between gap-2">
+                      <TravelCost market={mc.supermarket} />
+                      {commonProductIds.length > 0 && (
+                        <div className="text-xs sm:text-right">
+                          <p>Cesta comum · {formatBRL(mc.commonBasketTotal)}</p>
+                          <p className="text-emerald-700 dark:text-emerald-400 font-semibold text-sm tabular-nums">Com trajeto · {formatBRL(mc.tripTotal)}</p>
+                        </div>
+                      )}
+                    </div>}
+                  </section>
                 ))}
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 px-1">
-                Produtos sem preço registrado não são somados como zero. Preços históricos servem apenas como referência e não representam ofertas atuais.
-              </p>
             </>
           )}
         </div>
@@ -530,16 +600,19 @@ export function HistoryFinanceScreen({
                           {p.source === 'receipt' ? 'Cupom fiscal' : p.source === 'shopping_mode' ? 'Modo mercado' : 'Manual'}
                         </p>
                       </div>
-                      <p className="font-mono font-bold tabular-nums text-base text-slate-900 dark:text-slate-100">
-                        {formatBRL(p.totalAmount)}
-                      </p>
+                      <div className="text-right">
+                        {p.totalPending && <p className="text-xs font-semibold text-amber-800 dark:text-amber-300">Total pendente</p>}
+                        {(!p.totalPending || p.totalAmount > 0) && <p className="font-mono font-bold tabular-nums text-sm">
+                          {p.totalPending ? 'Parcial ' : ''}{formatBRL(p.totalAmount)}
+                        </p>}
+                      </div>
                     </div>
                     {pItems.length > 0 && (
                       <ul className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-1 text-xs text-slate-600 dark:text-slate-400">
                         {pItems.slice(0, 5).map((pi) => (
                           <li key={pi.id} className="flex justify-between gap-2">
-                            <span className="truncate">{pi.productName} ({pi.quantity} {pi.unit})</span>
-                            <span className="font-mono tabular-nums shrink-0">{formatBRL(pi.totalPrice)}</span>
+                            <span className="truncate">{pi.productName} ({formatQty(pi.quantity, pi.unit)})</span>
+                            <span className="font-mono tabular-nums shrink-0">{pi.pricePending ? 'Sem preço' : formatBRL(pi.totalPrice)}</span>
                           </li>
                         ))}
                         {pItems.length > 5 && (

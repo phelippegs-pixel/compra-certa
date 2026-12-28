@@ -1,37 +1,28 @@
+import { useLiveQuery } from 'dexie-react-hooks';
 import {
-  AlertTriangle,
-  ArrowLeft,
-  Camera,
-  CheckCircle2,
-  Image as ImageIcon,
-  Loader2,
-  ScanBarcode,
-  Trash2,
-  WifiOff,
+  ArrowLeft, Camera, CheckCircle2, Image as ImageIcon, Loader2,
+  ScanBarcode, Trash2, WifiOff,
 } from 'lucide-react';
 import { useRef, useState } from 'react';
-import {
-  addPriceRecord,
-  db,
-  isReceiptAlreadyImported,
-  recordStockMovement,
-  rememberReceiptAlias,
-} from '../db/database.ts';
+import { db } from '../db/database.ts';
+import { importReceipt, receiptLineTotal } from '../db/checkout.ts';
 import { useOnlineStatus } from '../hooks/usePWA.ts';
 import { compressImageFile } from '../lib/calculations.ts';
-import { createId, formatBRL, formatDateBR, normalizeText, parseNumberBR, todayISO } from '../lib/format.ts';
-import { UNIT_LIST } from '../lib/units.ts';
+import { createId, formatBRL, formatDateBR, normalizeText, todayISO } from '../lib/format.ts';
 import type {
-  ParsedReceiptData,
-  ParsedReceiptItem,
-  Product,
-  ReceiptAlias,
-  ReceiptRecord,
-  StorageLocation,
-  Supermarket,
-  UnitCode,
+  ParsedReceiptData, Product, Purchase, ReceiptAlias, ReceiptRecord, StorageLocation, Supermarket,
 } from '../types/domain.ts';
 import { BarcodeScannerModal } from './BarcodeScannerModal.tsx';
+import { ReceiptReview, emptyReceiptRow } from './ReceiptReview.tsx';
+
+const newPurchase = 'create_purchase';
+
+function purchaseLabel(p: Purchase) {
+  const time = new Date(p.createdAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  return formatDateBR(p.purchaseDate) + ' · ' + time + ' · ' + p.supermarketName + ' · '
+    + p.itemCount + (p.itemCount === 1 ? ' item' : ' itens') + ' · '
+    + (p.totalPending || !p.totalAmount ? 'Total pendente' : formatBRL(p.totalAmount));
+}
 
 export function ReceiptScreen({
   products,
@@ -60,271 +51,165 @@ export function ReceiptScreen({
   const [activeReceiptId, setActiveReceiptId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
-  const [duplicateWarning, setDuplicateWarning] = useState(false);
+  const [destination, setDestination] = useState('');
+  const [saving, setSaving] = useState(false);
+  const busy = useRef(false);
+  const available = useLiveQuery(() => db.purchases
+    .filter(p => p.source === 'shopping_mode' && !p.receiptId && !p.accessKey)
+    .reverse().sortBy('createdAt'), []);
+  const selected = destination || (available?.length === 0 ? newPurchase : '');
+  const linkedPurchaseId = selected && selected !== newPurchase ? selected : undefined;
+  const linked = available?.find(p => p.id === linkedPurchaseId);
+  const selectionValid = selected === newPurchase || Boolean(linked);
+  const pending = receipts.filter(r => r.status === 'pending_offline' || r.status === 'parsed');
+  const locationId = locations.find(l => l.id === 'loc_despensa')?.id ?? locations[0]?.id ?? 'loc_outros';
 
   const handleAddFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    const remaining = Math.max(0, 5 - images.length);
-    const chosen = Array.from(files).slice(0, remaining);
+    if (!files?.length || processing) return;
+    setProcessing(true);
     try {
-      const processed = await Promise.all(chosen.map((f) => compressImageFile(f, 1280, 0.8)));
-      setImages((prev) => [...prev, ...processed]);
+      const chosen = Array.from(files).slice(0, 5 - images.length);
+      const result = await Promise.all(chosen.map(f => compressImageFile(f, 1280, 0.8)));
+      setImages(prev => [...prev, ...result]);
       setErrorMsg(null);
     } catch {
       onToast('Não foi possível ler uma das imagens selecionadas.', 'error');
+    } finally {
+      setProcessing(false);
+      if (camRef.current) camRef.current.value = '';
+      if (fileRef.current) fileRef.current.value = '';
     }
   };
 
   const applyLearnedAliases = (data: ParsedReceiptData): ParsedReceiptData => {
-    const aliasMap = new Map(aliases.map((a) => [a.rawNameNormalized, a.productId]));
+    const aliasMap = new Map(aliases.map(a => [a.rawNameNormalized, a.productId]));
     return {
       ...data,
-      items: data.items.map((it) => {
-        const learned = aliasMap.get(normalizeText(it.rawName));
+      items: data.items.map(it => {
+        const match = aliasMap.get(normalizeText(it.rawName)) || it.matchedProductId;
         return {
-          ...it,
-          matchedProductId: learned || it.matchedProductId || '',
-          targetLocationId: locations[3]?.id ?? locations[0]?.id ?? 'loc_outros',
-          include: true,
+          ...it, matchedProductId: products.some(p => p.id === match) ? match : '',
+          targetLocationId: locationId, include: true,
+          totalPrice: receiptLineTotal(it),
         };
       }),
     };
   };
 
-  const handleSaveOfflineQueue = async () => {
-    if (images.length === 0) return;
-    const rec: ReceiptRecord = {
-      id: createId('rec'),
-      supermarketName: 'Cupom pendente',
-      status: 'pending_offline',
-      images: images.map((i) => ({ mimeType: i.mimeType, dataUrl: i.dataUrl })),
-      createdAt: new Date().toISOString(),
-    };
-    await db.receipts.put(rec);
-    setImages([]);
-    onToast('Fotos salvas localmente! Processe quando a internet voltar.', 'info');
-  };
-
-  const handleProcessWithGemini = async (
-    sourceImages = images,
-    existingReceiptId?: string,
-  ) => {
-    if (sourceImages.length === 0) return;
-    if (!isOnline) {
-      await handleSaveOfflineQueue();
+  const processImages = async (readNow: boolean, queued?: ReceiptRecord) => {
+    if (busy.current || processing) return;
+    if (!queued && (!images.length || !selectionValid)) {
+      onToast('Escolha uma compra ou indique que é outra compra.', 'warning');
       return;
     }
-
+    busy.current = true;
     setProcessing(true);
     setErrorMsg(null);
-    setDuplicateWarning(false);
-
+    let stored = Boolean(queued);
     try {
-      const res = await fetch('/api/receipts/parse', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          images: sourceImages.map((i) => ({ mimeType: i.mimeType, base64: i.base64 })),
-          knownProducts: products.slice(0, 120).map((p) => ({ id: p.id, name: p.name, brand: p.brand })),
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok || !json?.receipt) {
-        setErrorMsg(json?.error || 'Não foi possível interpretar o cupom fiscal.');
+      const rec: ReceiptRecord = queued ?? {
+        id: createId('rec'), linkedPurchaseId, supermarketName: linked?.supermarketName ?? 'Cupom pendente',
+        status: 'pending_offline', createdAt: new Date().toISOString(),
+        images: images.map(({ mimeType, dataUrl }) => ({ mimeType, dataUrl })),
+      };
+      // Persist the pictures before any network request, including online attempts.
+      if (!queued) {
+        await db.receipts.add(rec);
+        stored = true;
+        setImages([]);
+      }
+      let data = rec.parsedData;
+      if (!data && (!isOnline || !readNow)) {
+        onToast('Fotos salvas neste aparelho. Processe o cupom ao voltar à internet.', 'info');
         return;
       }
-
-      const enriched = applyLearnedAliases(json.receipt as ParsedReceiptData);
-      const isDup = await isReceiptAlreadyImported(enriched.accessKey);
-      setDuplicateWarning(isDup);
-      setReviewData(enriched);
-      setActiveReceiptId(existingReceiptId ?? null);
-    } catch {
-      setErrorMsg('Falha de conexão ao enviar cupom. Você pode salvar localmente para processar depois.');
-    } finally {
-      setProcessing(false);
-    }
-  };
-
-  const handleStartManualEntry = () => {
-    setReviewData({
-      supermarketName: supermarkets[0]?.name ?? '',
-      cnpj: '',
-      accessKey: '',
-      purchaseDate: todayISO(),
-      totalAmount: 0,
-      discountTotal: 0,
-      items: [
-        {
-          rawName: '',
-          suggestedProductName: '',
-          matchedProductId: '',
-          quantity: 1,
-          unit: 'un',
-          unitPrice: 0,
-          discount: 0,
-          totalPrice: 0,
-          confidence: 'high',
-          targetLocationId: locations[3]?.id ?? 'loc_despensa',
-          include: true,
-        },
-      ],
-      warnings: [],
-    });
-    setDuplicateWarning(false);
-  };
-
-  const handleConfirmImport = async () => {
-    if (!reviewData) return;
-    const cleanKey = (reviewData.accessKey || '').replace(/\D/g, '');
-    if (cleanKey.length >= 10 && (await isReceiptAlreadyImported(cleanKey))) {
-      onToast('Este cupom fiscal (mesma chave de acesso) já foi importado anteriormente.', 'warning');
-      return;
-    }
-
-    const chosen = reviewData.items.filter((i) => i.include !== false && (i.suggestedProductName || i.rawName));
-    if (chosen.length === 0) {
-      onToast('Selecione ao menos um item para importar.', 'warning');
-      return;
-    }
-
-    const now = new Date().toISOString();
-    const marketName = reviewData.supermarketName.trim() || 'Supermercado';
-    let market = supermarkets.find((m) => normalizeText(m.name) === normalizeText(marketName));
-    if (!market) {
-      market = {
-        id: createId('mkt'),
-        name: marketName,
-        cnpj: reviewData.cnpj || undefined,
-        createdAt: now,
-      };
-      await db.supermarkets.put(market);
-    }
-
-    const purchaseId = createId('pur');
-    const itemsSum = chosen.reduce((s, i) => s + (i.totalPrice || i.unitPrice * i.quantity), 0);
-    const totalAmount = reviewData.totalAmount > 0 ? reviewData.totalAmount : itemsSum;
-
-    await db.purchases.put({
-      id: purchaseId,
-      idempotencyKey: cleanKey ? `nfce:${cleanKey}` : createId('rec_pur'),
-      supermarketId: market.id,
-      supermarketName: market.name,
-      purchaseDate: reviewData.purchaseDate || todayISO(),
-      totalAmount,
-      discountTotal: reviewData.discountTotal ?? 0,
-      itemCount: chosen.length,
-      source: 'receipt',
-      accessKey: cleanKey || undefined,
-      createdAt: now,
-    });
-
-    for (const item of chosen) {
-      let productId = item.matchedProductId || '';
-      let product = productId ? await db.products.get(productId) : undefined;
-
-      if (!product) {
-        productId = createId('prod');
-        product = {
-          id: productId,
-          name: item.suggestedProductName.trim() || item.rawName.trim(),
-          categoryId: 'cat_outros',
-          locationId: item.targetLocationId || locations[3]?.id || 'loc_outros',
-          packageSize: item.quantity > 0 ? item.quantity : 1,
-          unit: item.unit || 'un',
-          unitsPerPackage: 1,
-          currentStock: 0,
-          minStock: 0,
-          idealStock: item.quantity > 0 ? item.quantity : 1,
-          controlMethod: 'auto',
-          stockConfidence: 'confirmed',
-          lastUpdatedAt: now,
-          isFavorite: false,
-          autoReplenish: true,
-          monitoringEnabled: true,
-          createdAt: now,
-        };
-        await db.products.put(product);
-      } else if (item.rawName.trim()) {
-        await rememberReceiptAlias(item.rawName, product.id);
-      }
-
-      const itemTotal = item.totalPrice > 0 ? item.totalPrice : item.unitPrice * item.quantity;
-      const unitP = item.quantity > 0 ? itemTotal / item.quantity : 0;
-
-      await db.purchaseItems.put({
-        id: createId('pitem'),
-        purchaseId,
-        productId: product.id,
-        productName: product.name,
-        categoryId: product.categoryId,
-        quantity: item.quantity,
-        unit: item.unit,
-        unitPrice: unitP,
-        discount: item.discount || 0,
-        totalPrice: itemTotal,
-      });
-
-      await recordStockMovement({
-        productId: product.id,
-        quantityDelta: item.quantity,
-        type: 'purchase',
-        source: `Cupom ${market.name}`,
-        unitPrice: unitP,
-        idempotencyKey: `mov:${purchaseId}:${item.rawName}:${itemTotal}`,
-      });
-
-      if (itemTotal > 0 && item.quantity > 0) {
-        await addPriceRecord({
-          productId: product.id,
-          supermarketId: market.id,
-          supermarketName: market.name,
-          brand: product.brand,
-          date: reviewData.purchaseDate || todayISO(),
-          pricePaid: itemTotal,
-          packageSize: item.quantity,
-          unit: item.unit,
-          sourceType: 'receipt',
-          purchaseId,
-          idempotencyKey: `price:${purchaseId}:${product.id}:${itemTotal}`,
+      if (!data) {
+        const res = await fetch('/api/receipts/parse', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            images: rec.images.map(i => ({ mimeType: i.mimeType, base64: i.dataUrl.split(',')[1] })),
+            knownProducts: products.slice(0, 120).map(p => ({ id: p.id, name: p.name, brand: p.brand })),
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json?.receipt) {
+          setErrorMsg(json?.error || 'Fotos salvas. Tente processar novamente.');
+          return;
+        }
+        data = applyLearnedAliases(json.receipt as ParsedReceiptData);
+        const result = data;
+        await db.transaction('rw', db.receipts, async () => {
+          const current = await db.receipts.get(rec.id);
+          if (current?.status !== 'pending_offline') throw new Error('Cupom processado em outra tela.');
+          await db.receipts.update(rec.id, { status: 'parsed', parsedData: result });
         });
       }
+      setActiveReceiptId(rec.id);
+      setDestination(rec.linkedPurchaseId ?? (queued ? '' : newPurchase));
+      setReviewData(data);
+    } catch {
+      setErrorMsg(stored
+        ? 'Não foi possível ler o cupom. Confira os cupons salvos e tente novamente.'
+        : 'Não foi possível salvar as fotos. Confira o espaço disponível neste aparelho.');
+    } finally {
+      setProcessing(false);
+      busy.current = false;
     }
-
-    if (activeReceiptId) {
-      await db.receipts.update(activeReceiptId, { status: 'imported', importedAt: now });
-    }
-
-    setReviewData(null);
-    setImages([]);
-    setActiveReceiptId(null);
-    onToast('Cupom importado! Estoque, preços e gastos atualizados.');
-    onBack();
   };
 
-  const pendingOfflineReceipts = receipts.filter((r) => r.status === 'pending_offline');
+  const handleStartManualEntry = async (accessKey = '') => {
+    if (busy.current) return;
+    if (!selectionValid) {
+      onToast('Escolha uma compra ou indique que é outra compra.', 'warning');
+      return;
+    }
+    busy.current = true;
+    setProcessing(true);
+    try {
+      const old = linked ? await db.purchaseItems.where('purchaseId').equals(linked.id).toArray() : [];
+      setActiveReceiptId(createId('rec'));
+      setDestination(selected);
+      setErrorMsg(null);
+      setReviewData({
+        supermarketName: linked?.supermarketName ?? supermarkets[0]?.name ?? '',
+        cnpj: '', accessKey, purchaseDate: linked?.purchaseDate ?? todayISO(),
+        totalAmount: linked && !linked.totalPending ? linked.totalAmount : 0, discountTotal: 0,
+        items: old.length ? old.map(item => ({
+          ...emptyReceiptRow(locationId), suggestedProductName: item.productName,
+          matchedProductId: item.productId, quantity: item.quantity, unit: item.unit, totalPrice: item.totalPrice,
+        })) : [emptyReceiptRow(locationId)],
+        warnings: [],
+      });
+    } catch {
+      onToast('Não foi possível carregar a compra.', 'error');
+    } finally {
+      setProcessing(false);
+      busy.current = false;
+    }
+  };
 
-  const reviewSum = reviewData
-    ? reviewData.items
-        .filter((i) => i.include !== false)
-        .reduce((s, i) => s + (i.totalPrice || i.unitPrice * i.quantity), 0)
-    : 0;
-  const totalMismatch =
-    reviewData && reviewData.totalAmount > 0 && Math.abs(reviewSum - reviewData.totalAmount) > 0.5;
-
-  const updateReviewItem = (idx: number, patch: Partial<ParsedReceiptItem>) => {
-    setReviewData((prev) =>
-      prev
-        ? { ...prev, items: prev.items.map((it, i) => (i === idx ? { ...it, ...patch } : it)) }
-        : prev,
-    );
+  const handleConfirmImport = async (confirmRemovals: boolean) => {
+    if (busy.current || !reviewData || !activeReceiptId || !selectionValid) return;
+    busy.current = true;
+    setSaving(true);
+    try {
+      await importReceipt({ data: reviewData, receiptId: activeReceiptId, linkedPurchaseId, confirmRemovals });
+      onToast(linked ? 'Compra conferida. Só as diferenças foram aplicadas.' : 'Cupom importado. Despensa atualizada.');
+      onBack();
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : 'Não foi possível salvar o cupom.', 'error');
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
   };
 
   return (
-    <div className="space-y-5 max-w-2xl mx-auto">
+    <div className="space-y-4 max-w-2xl mx-auto">
       <div className="flex items-center gap-3">
         <button
-          type="button"
+          type="button" disabled={saving}
           onClick={onBack}
           className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl px-2 text-sm font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
         >
@@ -333,6 +218,31 @@ export function ReceiptScreen({
         <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Registrar cupom fiscal</h1>
       </div>
 
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2">
+        <label htmlFor="receipt-purchase" className="text-sm font-semibold">De qual compra é o cupom?</label>
+        <select
+          id="receipt-purchase" value={selected} disabled={processing || saving}
+          className="block w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 text-sm"
+          onChange={e => setDestination(e.target.value)}
+        >
+          <option value="" disabled>Escolha uma compra</option>
+          {linkedPurchaseId && !linked && (
+            <option disabled value={linkedPurchaseId}>Compra indisponível ou já conferida</option>
+          )}
+          {available?.map(p => <option key={p.id} value={p.id}>{purchaseLabel(p)}</option>)}
+          <option value={newPurchase}>É outra compra · Registrar nova</option>
+        </select>
+        <p className="text-xs text-slate-600 dark:text-slate-300">
+          {linked ? purchaseLabel(linked) + '. O cupom atualiza a mesma compra.'
+            : selected === newPurchase ? 'Será criada uma compra e os produtos entrarão na despensa.'
+              : 'Se já finalizou a lista, escolha a compra correspondente para evitar duplicar o estoque.'}
+        </p>
+      </section>
+      {errorMsg && (
+        <p role="alert" className="rounded-xl bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-700 dark:text-rose-300">
+          {errorMsg}
+        </p>
+      )}
       {!reviewData ? (
         <div className="space-y-4">
           {!isOnline && (
@@ -346,7 +256,7 @@ export function ReceiptScreen({
 
           <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5 space-y-4">
             <p className="text-sm text-slate-600 dark:text-slate-300">
-              Envie de 1 a 5 fotos do cupom fiscal (cupons compridos são unidos automaticamente sem duplicar itens).
+              Fotografe o cupom em até 5 partes. A leitura por IA envia as fotos e os nomes dos produtos ao serviço de interpretação. Para guardar as fotos apenas neste aparelho, escolha salvar offline.
             </p>
 
             <input
@@ -370,6 +280,7 @@ export function ReceiptScreen({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <button
                 type="button"
+                disabled={processing || images.length >= 5}
                 onClick={() => camRef.current?.click()}
                 className="min-h-[48px] rounded-xl bg-emerald-600 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-emerald-700 cursor-pointer"
               >
@@ -377,6 +288,7 @@ export function ReceiptScreen({
               </button>
               <button
                 type="button"
+                disabled={processing || images.length >= 5}
                 onClick={() => fileRef.current?.click()}
                 className="min-h-[48px] rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-2 cursor-pointer"
               >
@@ -384,7 +296,8 @@ export function ReceiptScreen({
               </button>
               <button
                 type="button"
-                onClick={() => setQrOpen(true)}
+                disabled={processing}
+                onClick={() => selectionValid ? setQrOpen(true) : onToast('Escolha uma compra antes de ler o QR Code.', 'warning')}
                 className="min-h-[48px] rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-2 cursor-pointer"
               >
                 <ScanBarcode className="w-4 h-4" /> QR Code
@@ -399,6 +312,7 @@ export function ReceiptScreen({
                       <img src={img.dataUrl} alt={`Parte ${i + 1}`} className="w-full h-full object-cover" />
                       <button
                         type="button"
+                        disabled={processing}
                         onClick={() => setImages((prev) => prev.filter((_, idx) => idx !== i))}
                         className="absolute top-1 right-1 rounded-full bg-slate-900/75 p-1 text-white cursor-pointer"
                         aria-label="Remover foto"
@@ -409,17 +323,11 @@ export function ReceiptScreen({
                   ))}
                 </div>
 
-                {errorMsg && (
-                  <p className="rounded-xl bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-700 dark:text-rose-300">
-                    {errorMsg}
-                  </p>
-                )}
-
                 <div className="flex flex-col sm:flex-row gap-2">
                   <button
                     type="button"
                     disabled={processing}
-                    onClick={() => handleProcessWithGemini()}
+                    onClick={() => processImages(true)}
                     className="flex-1 min-h-[48px] rounded-xl bg-emerald-600 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
                   >
                     {processing ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
@@ -428,7 +336,8 @@ export function ReceiptScreen({
                   {isOnline && (
                     <button
                       type="button"
-                      onClick={handleSaveOfflineQueue}
+                      disabled={processing}
+                      onClick={() => processImages(false)}
                       className="min-h-[48px] rounded-xl border border-slate-300 dark:border-slate-700 px-4 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
                     >
                       Salvar offline
@@ -440,211 +349,80 @@ export function ReceiptScreen({
 
             <button
               type="button"
-              onClick={handleStartManualEntry}
+              disabled={processing}
+              onClick={() => handleStartManualEntry()}
               className="w-full min-h-[42px] rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
             >
               Ou digitar compra manualmente
             </button>
           </div>
 
-          {pendingOfflineReceipts.length > 0 && (
+
+          {pending.length > 0 && (
             <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-3">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Cupons salvos para processar ({pendingOfflineReceipts.length})
+                Cupons salvos neste aparelho ({pending.length})
               </h2>
-              {pendingOfflineReceipts.map((rec) => (
-                <div key={rec.id} className="flex items-center justify-between gap-3 py-2 border-t border-slate-100 dark:border-slate-800">
-                  <div>
-                    <p className="text-sm font-medium">{rec.images.length} foto(s) salva(s)</p>
-                    <p className="text-xs text-slate-500">{formatDateBR(rec.createdAt)}</p>
+              {pending.map(rec => {
+                const order = available?.find(p => p.id === rec.linkedPurchaseId);
+                return (
+                  <div key={rec.id} className="flex items-center justify-between gap-3 py-2 border-t border-slate-100 dark:border-slate-800">
+                    <div>
+                      <p className="text-sm font-medium">{rec.images.length} foto(s) · {formatDateBR(rec.createdAt)}</p>
+                      {order && <p className="text-xs text-slate-500">{purchaseLabel(order)}</p>}
+                    </div>
+                    <div className="flex gap-1">
+                      <button
+                        type="button"
+                        disabled={processing || (!isOnline && !rec.parsedData)}
+                        onClick={() => processImages(true, rec)}
+                        className="min-h-[44px] rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white disabled:opacity-40 cursor-pointer"
+                      >
+                        {rec.parsedData ? 'Revisar' : 'Processar'}
+                      </button>
+                      <button
+                        type="button" aria-label="Excluir cupom salvo" disabled={processing}
+                        onClick={() => {
+                          if (window.confirm('Excluir as fotos deste cupom?')) void db.receipts.delete(rec.id);
+                        }}
+                        className="min-h-[44px] px-3 text-slate-500 hover:text-rose-600 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      disabled={!isOnline || processing}
-                      onClick={() =>
-                        handleProcessWithGemini(
-                          rec.images.map((im) => ({
-                            ...im,
-                            base64: im.dataUrl.split(',')[1] || '',
-                          })),
-                          rec.id,
-                        )
-                      }
-                      className="min-h-[38px] rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white disabled:opacity-40 cursor-pointer"
-                    >
-                      Processar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => db.receipts.delete(rec.id)}
-                      className="min-h-[38px] px-2 text-slate-400 hover:text-rose-600 cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
       ) : (
-        <div className="space-y-4">
-          {duplicateWarning && (
-            <div className="flex items-start gap-2 rounded-2xl bg-rose-50 dark:bg-rose-950/40 p-4 text-xs text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-900/50">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <p>Atenção: uma nota fiscal com esta mesma chave de acesso já foi importada. Não recomendamos duplicar.</p>
-            </div>
-          )}
-
-          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-3">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Revisão antes de confirmar
-            </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">Supermercado</label>
-                <input
-                  type="text"
-                  value={reviewData.supermarketName}
-                  onChange={(e) => setReviewData({ ...reviewData, supermarketName: e.target.value })}
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">Data da compra</label>
-                <input
-                  type="date"
-                  value={reviewData.purchaseDate}
-                  onChange={(e) => setReviewData({ ...reviewData, purchaseDate: e.target.value })}
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">Total do cupom (R$)</label>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={String(reviewData.totalAmount).replace('.', ',')}
-                  onChange={(e) => setReviewData({ ...reviewData, totalAmount: parseNumberBR(e.target.value) })}
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm font-mono tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">Soma dos itens selecionados</label>
-                <div className={`min-h-[42px] flex items-center rounded-xl px-3 text-sm font-mono font-semibold tabular-nums ${totalMismatch ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300' : 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'}`}>
-                  {formatBRL(reviewSum)} {totalMismatch ? '(diverge)' : '(confere)'}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            {reviewData.items.map((item, idx) => (
-              <div
-                key={idx}
-                className={`rounded-2xl bg-white dark:bg-slate-900 border p-3.5 space-y-2.5 ${
-                  item.confidence === 'low'
-                    ? 'border-amber-400 dark:border-amber-700'
-                    : 'border-slate-200/80 dark:border-slate-800'
-                }`}
-              >
-                <div className="flex items-start gap-2.5">
-                  <input
-                    type="checkbox"
-                    checked={item.include !== false}
-                    onChange={(e) => updateReviewItem(idx, { include: e.target.checked })}
-                    className="mt-1 w-4 h-4 accent-emerald-600 shrink-0"
-                  />
-                  <div className="flex-1 min-w-0 space-y-2">
-                    <input
-                      type="text"
-                      value={item.suggestedProductName}
-                      onChange={(e) => updateReviewItem(idx, { suggestedProductName: e.target.value })}
-                      placeholder="Nome do produto"
-                      className="w-full min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-2.5 text-sm font-semibold"
-                    />
-                    {item.rawName && (
-                      <p className="text-[11px] text-slate-500">
-                        Cupom: {item.rawName}
-                        {item.confidence === 'low' ? ' · baixa confiança — confira' : ''}
-                      </p>
-                    )}
-                    <div className="grid grid-cols-3 gap-2">
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        value={String(item.quantity).replace('.', ',')}
-                        onChange={(e) => updateReviewItem(idx, { quantity: parseNumberBR(e.target.value) || 0 })}
-                        placeholder="Qtd"
-                        className="min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 px-2 text-xs font-mono tabular-nums"
-                      />
-                      <select
-                        value={item.unit}
-                        onChange={(e) => updateReviewItem(idx, { unit: e.target.value as UnitCode })}
-                        className="min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-1.5 text-xs"
-                      >
-                        {UNIT_LIST.map((u) => (
-                          <option key={u.code} value={u.code}>{u.shortLabel}</option>
-                        ))}
-                      </select>
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        value={String(item.totalPrice).replace('.', ',')}
-                        onChange={(e) => updateReviewItem(idx, { totalPrice: parseNumberBR(e.target.value) })}
-                        placeholder="Total R$"
-                        className="min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 px-2 text-xs font-mono tabular-nums"
-                      />
-                    </div>
-                    <select
-                      value={item.matchedProductId || ''}
-                      onChange={(e) => updateReviewItem(idx, { matchedProductId: e.target.value })}
-                      className="w-full min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 text-xs"
-                    >
-                      <option value="">Criar como produto novo</option>
-                      {products.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          Associar a: {p.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => setReviewData(null)}
-              className="min-h-[48px] rounded-xl border border-slate-300 dark:border-slate-700 px-4 text-sm font-medium cursor-pointer"
-            >
-              Cancelar
-            </button>
-            <button
-              type="button"
-              onClick={handleConfirmImport}
-              className="flex-1 min-h-[48px] rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 cursor-pointer"
-            >
-              Confirmar e atualizar despensa
-            </button>
-          </div>
-        </div>
+        <ReceiptReview
+          key={selected}
+          products={products}
+          linked={linked}
+          data={reviewData}
+          setData={setReviewData}
+          locationId={locationId}
+          disabled={!selectionValid || saving}
+          onCancel={() => {
+            setReviewData(null);
+            setActiveReceiptId(null);
+          }}
+          onConfirm={handleConfirmImport}
+        />
       )}
 
       <BarcodeScannerModal
         open={qrOpen}
         onClose={() => setQrOpen(false)}
-        onDetected={(code) => {
-          onToast(
-            'QR Code lido! A consulta direta ao portal da SEFAZ varia por estado — fotografe o cupom para importar os itens com segurança.',
-            'info',
-          );
-          if (code.replace(/\D/g, '').length >= 40) {
-            handleStartManualEntry();
-            setReviewData((prev) => (prev ? { ...prev, accessKey: code.replace(/\D/g, '') } : prev));
+        onDetected={code => {
+          const key = code.match(/\d{44}/)?.[0];
+          if (key) {
+            void handleStartManualEntry(key);
+            onToast('Chave lida. Confira os itens e valores no cupom.', 'info');
+          } else {
+            onToast('A chave fiscal não foi encontrada. Fotografe o cupom.', 'warning');
           }
         }}
       />

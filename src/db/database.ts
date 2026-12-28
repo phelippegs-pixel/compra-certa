@@ -1,6 +1,9 @@
 import Dexie, { type Table } from 'dexie';
 import { createId, currentMonthKey, normalizeText, todayISO } from '../lib/format.ts';
-import { defaultReferenceUnit, normalizeUnitPrice } from '../lib/units.ts';
+import { convertQuantity, defaultReferenceUnit, normalizeUnitPrice } from '../lib/units.ts';
+import { computeProductSummary } from '../lib/calculations.ts';
+import { same, type HouseholdState } from '../lib/household.ts';
+export { finalizeShoppingSession } from './checkout.ts';
 import type {
   AppSettings,
   Category,
@@ -86,6 +89,7 @@ export class CompraCertaDB extends Dexie {
   monthlyBudgets!: Table<MonthlyBudget, string>;
   settings!: Table<AppSettings, string>;
   pendingSyncOps!: Table<PendingSyncOp, string>;
+  household!: Table<HouseholdState, string>;
 
   constructor() {
     super('CompraCertaDB');
@@ -109,6 +113,8 @@ export class CompraCertaDB extends Dexie {
       settings: 'id',
       pendingSyncOps: 'id, idempotencyKey, entity, status, createdAt',
     });
+    // Local pairing and last common revision never leave this device in a backup.
+    this.version(2).stores({ household: 'id' });
   }
 }
 
@@ -196,7 +202,7 @@ export async function queueSyncOp(
 /**
  * Records a stock movement atomically and updates product stock + confidence + optional weighted avg cost.
  */
-export async function recordStockMovement(params: {
+type MovementParams = {
   productId: string;
   quantityDelta: number;
   type: MovementType;
@@ -209,7 +215,31 @@ export async function recordStockMovement(params: {
   idempotencyKey?: string;
   markChecked?: boolean;
   reversesId?: string;
-}): Promise<StockMovement | null> {
+};
+
+/** A product form can remain open across a remote checkout or a deletion. */
+export async function saveProductEdit(before: Product, edited: Product, stock: number): Promise<Product | null> {
+  return db.transaction('rw', [db.products, db.stockMovements, db.stockBatches, db.pendingSyncOps], async () => {
+    const current = await db.products.get(before.id);
+    if (!current || !same(current, before)) return null;
+    await db.products.put({ ...edited, id: before.id, currentStock: current.currentStock });
+    if (Math.abs(stock - current.currentStock) > 0.0001) {
+      await applyMovement({
+        productId: before.id, quantityDelta: stock - current.currentStock, setAbsoluteStock: stock,
+        type: 'correction', source: 'Edição do produto', markChecked: true,
+      });
+    }
+    await queueSyncOp('product', before.id, 'update', { name: edited.name });
+    return (await db.products.get(before.id))!;
+  });
+}
+
+export async function recordStockMovement(params: MovementParams): Promise<StockMovement | null> {
+  return db.transaction('rw', [db.products, db.stockMovements, db.stockBatches, db.pendingSyncOps],
+    () => applyMovement(params));
+}
+
+async function applyMovement(params: MovementParams): Promise<StockMovement | null> {
   const product = await db.products.get(params.productId);
   if (!product) return null;
 
@@ -221,7 +251,23 @@ export async function recordStockMovement(params: {
     if (existing) return existing;
   }
 
-  const prev = Math.max(0, product.currentStock);
+  let prev = Math.max(0, product.currentStock);
+  // Fix the predicted balance once, before applying an incoming delivery or a delta.
+  // Keep this separate from the purchase to preserve its paid quantity and audit trail.
+  if (params.setAbsoluteStock === undefined && product.controlMethod === 'auto' &&
+      product.monitoringEnabled && ['purchase', 'correction', 'consumption'].includes(params.type)) {
+    const [batches, movements] = await Promise.all([
+      db.stockBatches.where('productId').equals(product.id).toArray(),
+      db.stockMovements.where('productId').equals(product.id).toArray(),
+    ]);
+    const summary = computeProductSummary(product, batches, movements, DEFAULT_SETTINGS);
+    const balance = Number((summary.estimatedAvailableStock + summary.expiredStock).toFixed(4));
+    if (balance < prev) {
+      await applyMovement({ productId: product.id, setAbsoluteStock: balance, quantityDelta: balance - prev,
+        type: 'correction', source: 'Consumo estimado até a movimentação', markChecked: true });
+      prev = balance;
+    }
+  }
   const next =
     params.setAbsoluteStock !== undefined
       ? Math.max(0, Number(params.setAbsoluteStock.toFixed(4)))
@@ -280,9 +326,9 @@ export async function recordStockMovement(params: {
       updates.expiryDate = params.expiryDate;
     }
     if (product.controlMethod === 'percentage' && product.packageSize > 0) {
-      const rem = next % product.packageSize;
-      updates.percentageLevel = next === 0 ? 0 : rem === 0 ? 100 : Math.round((rem / product.packageSize) * 100);
-      updates.closedPackagesCount = Math.floor(next / product.packageSize);
+      const packs = Number((next / product.packageSize).toFixed(8));
+      updates.closedPackagesCount = Math.floor(packs);
+      updates.percentageLevel = Math.round((packs - updates.closedPackagesCount) * 100);
     }
 
     await db.products.update(product.id, updates);
@@ -303,6 +349,7 @@ export async function recordStockMovement(params: {
       let toDeduct = Math.abs(delta);
       for (const batch of batches) {
         if (toDeduct <= 0) break;
+        if (['correction', 'consumption'].includes(params.type) && batch.expiryDate && batch.expiryDate < todayISO()) continue;
         if (batch.quantity <= toDeduct) {
           toDeduct -= batch.quantity;
           await db.stockBatches.delete(batch.id);
@@ -408,7 +455,7 @@ export async function addPriceRecord(params: {
 /**
  * Adds a product or custom item to a shopping list without duplicating existing entries.
  */
-export async function addToShoppingList(params: {
+type AddItemParams = {
   listId: string;
   product?: Product;
   customName?: string;
@@ -418,7 +465,16 @@ export async function addToShoppingList(params: {
   estimatedUnitPrice?: number;
   reason?: string;
   assignedMemberId?: string;
-}): Promise<ShoppingListItem> {
+};
+
+export async function addToShoppingList(params: AddItemParams): Promise<ShoppingListItem> {
+  return db.transaction('rw', [db.shoppingListItems, db.shoppingLists, db.pendingSyncOps], () => insertItem(params));
+}
+
+async function insertItem(params: AddItemParams): Promise<ShoppingListItem> {
+  const unit = params.product?.unit ?? params.unit ?? 'un';
+  const quantity = Number(convertQuantity(params.quantity, params.unit ?? unit, unit).toFixed(6));
+  if (quantity <= 0) throw new Error('Informe uma quantidade positiva.');
   if (params.product) {
     const existing = await db.shoppingListItems
       .where('listId')
@@ -426,9 +482,13 @@ export async function addToShoppingList(params: {
       .filter((i) => i.productId === params.product!.id && !i.checked)
       .first();
     if (existing) {
-      const updatedQty = Number((existing.quantity + Math.max(0.01, params.quantity)).toFixed(2));
-      await db.shoppingListItems.update(existing.id, { quantity: updatedQty });
-      return { ...existing, quantity: updatedQty };
+      const next = {
+        ...existing, quantity: Number((convertQuantity(existing.quantity, existing.unit, unit) + quantity).toFixed(6)),
+        unit, deferred: false, unavailable: false,
+        assignedMemberId: params.assignedMemberId || existing.assignedMemberId,
+      };
+      await db.shoppingListItems.put(next);
+      return next;
     }
   }
 
@@ -438,13 +498,14 @@ export async function addToShoppingList(params: {
     productId: params.product?.id,
     customName: params.product ? undefined : params.customName?.trim(),
     categoryId: params.product?.categoryId ?? params.categoryId ?? 'cat_outros',
-    quantity: Math.max(0.01, params.quantity),
-    unit: params.product?.unit ?? params.unit ?? 'un',
+    quantity,
+    unit,
     checked: false,
     unavailable: false,
     isPriceConfirmed: false,
     estimatedUnitPrice:
-      params.estimatedUnitPrice ?? params.product?.lastPaidPrice ?? params.product?.averageCost ?? 0,
+      params.estimatedUnitPrice !== undefined ? params.estimatedUnitPrice * params.quantity / quantity :
+        params.product?.lastPaidPrice ?? params.product?.averageCost,
     reason: params.reason,
     assignedMemberId: params.assignedMemberId,
     addedAt: new Date().toISOString(),
@@ -456,111 +517,6 @@ export async function addToShoppingList(params: {
   return item;
 }
 
-/**
- * Finalizes a shopping session: creates Purchase + PurchaseItems, updates stock, records ONLY real confirmed prices.
- */
-export async function finalizeShoppingSession(params: {
-  listId: string;
-  supermarketId?: string;
-  supermarketName: string;
-  keepUnavailableInList: boolean;
-  responsibleMemberId?: string;
-}): Promise<Purchase> {
-  const items = await db.shoppingListItems.where('listId').equals(params.listId).toArray();
-  const bought = items.filter((i) => i.checked && !i.unavailable);
-  const notBought = items.filter((i) => !i.checked || i.unavailable);
-  const now = new Date().toISOString();
-  const dateStr = todayISO();
-
-  const totalAmount = bought.reduce((sum, i) => {
-    const unitPrice = i.isPriceConfirmed && i.unitPrice ? i.unitPrice : 0;
-    return sum + unitPrice * i.quantity;
-  }, 0);
-
-  const purchase: Purchase = {
-    id: createId('pur'),
-    idempotencyKey: `shop:${params.listId}:${dateStr}:${bought.length}:${Math.round(totalAmount * 100)}`,
-    supermarketId: params.supermarketId,
-    supermarketName: params.supermarketName || 'Supermercado',
-    purchaseDate: dateStr,
-    totalAmount,
-    discountTotal: 0,
-    itemCount: bought.length,
-    source: 'shopping_mode',
-    listId: params.listId,
-    createdAt: now,
-  };
-
-  await db.purchases.put(purchase);
-
-  for (const item of bought) {
-    const product = item.productId ? await db.products.get(item.productId) : undefined;
-    const confirmedUnitPrice = item.isPriceConfirmed && item.unitPrice && item.unitPrice > 0 ? item.unitPrice : 0;
-
-    const pItem: PurchaseItem = {
-      id: createId('pitem'),
-      purchaseId: purchase.id,
-      productId: item.productId,
-      productName: product?.name ?? item.customName ?? 'Item',
-      categoryId: item.categoryId,
-      quantity: item.quantity,
-      unit: item.unit,
-      packageSize: product?.packageSize ?? 1,
-      unitPrice: confirmedUnitPrice,
-      discount: 0,
-      totalPrice: confirmedUnitPrice * item.quantity,
-    };
-    await db.purchaseItems.put(pItem);
-
-    if (product) {
-      await recordStockMovement({
-        productId: product.id,
-        quantityDelta: item.quantity,
-        type: 'purchase',
-        source: `Compra em ${purchase.supermarketName}`,
-        unitPrice: confirmedUnitPrice > 0 ? confirmedUnitPrice : undefined,
-        responsibleMemberId: params.responsibleMemberId,
-        idempotencyKey: `mov:${purchase.id}:${item.id}`,
-      });
-
-      // Only record CONFIRMED real prices in history (never estimated prices!)
-      if (confirmedUnitPrice > 0) {
-        await addPriceRecord({
-          productId: product.id,
-          supermarketId: params.supermarketId,
-          supermarketName: purchase.supermarketName,
-          brand: product.brand,
-          date: dateStr,
-          pricePaid: confirmedUnitPrice * item.quantity,
-          packageSize: item.quantity,
-          unitsPerPackage: 1,
-          unit: item.unit,
-          sourceType: 'paid',
-          purchaseId: purchase.id,
-          idempotencyKey: `price:${purchase.id}:${item.id}`,
-        });
-      }
-    }
-  }
-
-  // Clear bought items and optionally keep unavailable/unbought items
-  for (const item of bought) {
-    await db.shoppingListItems.delete(item.id);
-  }
-  if (!params.keepUnavailableInList) {
-    for (const item of notBought) {
-      await db.shoppingListItems.delete(item.id);
-    }
-  } else {
-    for (const item of notBought) {
-      await db.shoppingListItems.update(item.id, { checked: false, unavailable: false });
-    }
-  }
-
-  await db.shoppingLists.update(params.listId, { status: 'active', updatedAt: now });
-  await queueSyncOp('purchase', purchase.id, 'create', purchase);
-  return purchase;
-}
 
 /** Saves an abbreviation mapping learned from a fiscal receipt. */
 export async function rememberReceiptAlias(rawName: string, productId: string): Promise<void> {
@@ -604,6 +560,8 @@ export async function exportDatabaseJSON(): Promise<string> {
       purchaseItems: await db.purchaseItems.toArray(),
       priceRecords: await db.priceRecords.toArray(),
       receiptAliases: await db.receiptAliases.toArray(),
+      receipts: await db.receipts.toArray(),
+      pantryAudits: await db.pantryAudits.toArray(),
       monthlyBudgets: await db.monthlyBudgets.toArray(),
       settings: await db.settings.toArray(),
     },
@@ -661,6 +619,8 @@ export async function importDatabaseJSON(rawJson: string): Promise<{ importedPro
     await putAll(db.purchaseItems, d.purchaseItems);
     await putAll(db.priceRecords, d.priceRecords);
     await putAll(db.receiptAliases, d.receiptAliases);
+    await putAll(db.receipts, d.receipts);
+    await putAll(db.pantryAudits, d.pantryAudits);
     await putAll(db.monthlyBudgets, d.monthlyBudgets);
     await putAll(db.settings, d.settings);
   });
