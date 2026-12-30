@@ -1,3 +1,4 @@
+import { BrandAdvice } from './Brands.tsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Check, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import type { Product, ShoppingListItem, UnitCode } from '../types/domain.ts';
@@ -24,6 +25,7 @@ type Row = {
 type Draft = { rows: Row[]; home: string | null; need: string | null; days: string; multi: boolean };
 
 export type Selection = {
+  brand?: string;
   quantity: number;
   unit: UnitCode;
   total: number;
@@ -77,7 +79,7 @@ function initialDraft(product: Product | undefined, item: ShoppingListItem | und
   const linePrice = item?.isPriceConfirmed ? item.unitPrice : undefined;
   const price = linePrice && size ? raw(linePrice * size * packs) : '';
   return {
-    rows: [row(unit, size ? raw(size) : '', price, '', String(packs)), row(unit)],
+    rows: [row(unit, size ? raw(size) : '', price, item?.brand ?? product?.brand ?? '', String(packs)), row(unit)],
     home: null, need: null, days: String(days), multi: packs > 1,
   };
 }
@@ -170,6 +172,7 @@ export function OfferPlanner({
     try {
       const chosen = results.entered.filter((_, i) => plan.counts[i]);
       await onApply({
+        brand: product ? (chosen.length === 1 ? chosen[0].name.trim() : '') : undefined,
         quantity: plan.quantity, unit, total: plan.cost,
         name: chosen.map(r => r.name.trim() || 'Opção ' + r.label).join(' + '),
         description: results.entered.map((r, i) => plan.counts[i] ? plan.counts[i] + ' × ' + qty(results.offers[i].quantity) : '').filter(Boolean).join(' + '),
@@ -248,7 +251,7 @@ export function OfferPlanner({
           <div className="flex items-center gap-2">
             <span className="rounded-lg px-2 py-1 text-sm font-bold text-white bg-emerald-700">{label}</span>
             <input value={r.name} aria-label={'Nome da opção ' + label} onChange={e => set({ name: e.target.value })}
-              className="min-w-0 flex-1 text-sm font-semibold bg-transparent" placeholder="Marca ou descrição" />
+              className="min-w-0 flex-1 text-sm font-semibold bg-transparent" placeholder={product ? "Marca" : "Marca ou descrição"} />
             {rows.length > 2 && <button type="button" aria-label={'Remover opção ' + label} className="p-2" onClick={() => update({ rows: rows.filter((_, j) => j !== i) })}><Trash2 size={16} /></button>}
           </div>
           <div className={'grid gap-2 ' + (multi ? 'grid-cols-2' : 'grid-cols-[1.15fr_1fr_0.8fr]')}>
@@ -300,6 +303,9 @@ export function OfferPlanner({
     </div>
     {results.message && <p className="text-sm text-rose-700 dark:text-rose-300" role="alert">{results.message}</p>}
     {storageBlocked && <p className={hint}>Este aparelho não conseguiu salvar o rascunho das ofertas.</p>}
+    {product && <BrandAdvice product={product} unit={ref} offers={(results.inputs ?? []).map(x => ({
+      name: x.name ?? '', price: normalizeUnitPrice(x.priceTotal, x.packCount, x.sizePerPack, unit, ref).pricePerRefUnit,
+    }))} />}
     {best && !results.comparison!.isTie && <p className={hint}>A opção {best.label} custa {formatPercentBR(results.comparison!.headlinePercentDiff, 1)} menos por {ref} que a mais cara.</p>}
     {results.plans && !badDays && !badHome && !needInvalid && results.plans.map((plan, i) => {
       const detail = plan.counts.map((count, j) => count > 0 ? count + ' × ' + results.entered[j].label + ' (' + qty(results.offers[j].quantity) + ')' : '').filter(Boolean).join(' + ');

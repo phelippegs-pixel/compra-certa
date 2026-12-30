@@ -1,3 +1,4 @@
+import { BrandPanel } from './Brands.tsx';
 import {
   ArrowLeft,
   ArrowRightLeft,
@@ -339,6 +340,7 @@ export function ProductDetailView({
             <h1 className="mt-1 text-2xl font-bold text-slate-900 dark:text-slate-100">
               {product.name}
             </h1>
+              <BrandPanel product={product} />
             <div className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
               <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                 {summary.status === 'unknown' ? 'A conferir' : formatQty(summary.estimatedAvailableStock, product.unit) + ' disponíveis'}
