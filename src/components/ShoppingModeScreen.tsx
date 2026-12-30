@@ -1,3 +1,4 @@
+import { BrandSummary } from './Brands.tsx';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ArrowLeft, Ban, Check, Eye, EyeOff, Scale, Smartphone, Undo2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -263,6 +264,11 @@ function MarketSession({
                   ' · Em casa ' + (summary.isEstimated ? '≈ ' : '') + formatQty(summary.estimatedAvailableStock, product.unit))}
                 {member && ' · ' + member.name}
               </p>
+              {product && <BrandSummary product={product} />}
+              {product && <button type="button" className="text-xs py-2 underline" onClick={() => {
+                const brand = window.prompt('Marca comprada', item.brand ?? product.brand ?? '');
+                if (brand !== null) void edit(item, { brand: brand.trim() });
+              }}>Marca · {item.brand ?? product.brand ?? 'Informar'}</button>}
             </div>
           </div>
           {active ? <>

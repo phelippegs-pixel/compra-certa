@@ -1,3 +1,4 @@
+import { BrandSummary } from './Brands.tsx';
 import {
   Check,
   Copy,
@@ -463,6 +464,7 @@ export function ShoppingListScreen({
                         >
                           {p?.name ?? item.customName}
                         </p>
+              {p && <BrandSummary product={p} />}
                         <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                           {estTotal > 0 ? (item.isPriceConfirmed ? '' : 'Est. ') + formatBRL(estTotal) : 'Sem preço'}
                           {item.reason && ' · ' + item.reason}

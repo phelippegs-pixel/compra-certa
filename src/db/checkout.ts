@@ -77,7 +77,7 @@ export async function finalizeShoppingSession(params: {
 
       const line: PurchaseItem = {
         id: createId('pitem'), purchaseId: purchase.id, productId: product?.id,
-        productName: name, categoryId: item.categoryId, quantity: qty, unit,
+        brand: item.brand ?? product?.brand, productName: name, categoryId: item.categoryId, quantity: qty, unit,
         packageSize: product?.packageSize ?? 1, unitPrice: lineTotal / qty,
         discount: 0, totalPrice: lineTotal, pricePending: !lineTotal,
       };
@@ -92,7 +92,7 @@ export async function finalizeShoppingSession(params: {
       if (lineTotal) {
         await addPriceRecord({
           productId: product.id, supermarketId: market.id, supermarketName: market.name,
-          brand: product.brand, date: purchase.purchaseDate, pricePaid: lineTotal,
+          brand: line.brand, date: purchase.purchaseDate, pricePaid: lineTotal,
           packageSize: qty, unit, sourceType: 'paid', purchaseId: purchase.id,
           idempotencyKey: 'price:' + purchase.id + ':' + item.id,
         });
@@ -237,6 +237,8 @@ export async function importReceipt(args: {
       if (!g.product && !g.qty) continue;
       const product = g.product ?? newProductFor(g, data.items[g.indexes[0]], now);
       if (!g.product) await db.products.add(product);
+      const prior = oldItems.filter(i => i.productId === product.id);
+      const brand = prior.length ? (prior.every(i => i.brand === prior[0].brand) ? prior[0].brand : '') : product.brand;
       const delta = stockQty(g.qty - (g.product ? g.oldQty : 0));
       const unitPrice = g.qty ? g.total / g.qty : undefined;
       if (delta) {
@@ -257,13 +259,13 @@ export async function importReceipt(args: {
         }
         await db.purchaseItems.add({
           id: createId('pitem'), purchaseId: purchase.id, productId: product.id,
-          productName: product.name, categoryId: product.categoryId, quantity: g.qty,
+          brand, productName: product.name, categoryId: product.categoryId, quantity: g.qty,
           unit: g.unit, packageSize: product.packageSize, unitPrice, discount: g.discount,
           totalPrice: g.total, pricePending: false,
         });
         await addPriceRecord({
           productId: product.id, supermarketId: market.id, supermarketName: market.name,
-          brand: product.brand, date: purchase.purchaseDate, pricePaid: g.total,
+          brand, date: purchase.purchaseDate, pricePaid: g.total,
           packageSize: g.qty, unit: g.unit, sourceType: 'receipt', purchaseId: purchase.id,
           idempotencyKey: 'receipt-price:' + receiptId + ':' + product.id,
         });

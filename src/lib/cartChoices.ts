@@ -45,7 +45,7 @@ export function saveChoice(
     const paid = inCart || Boolean(before?.checked);
     const perUnit = selection.total / selection.quantity;
     return writeLine({ before, after: {
-      ...base, customName: product ? undefined : inCart ? before?.customName : selection.name,
+      ...base, brand: selection.brand, customName: product ? undefined : inCart ? before?.customName : selection.name,
       quantity: selection.quantity, unit: selection.unit,
       checked: paid, deferred: false, unavailable: false,
       unitPrice: paid ? perUnit : undefined, isPriceConfirmed: paid, estimatedUnitPrice: perUnit,

@@ -69,7 +69,17 @@ export interface Supermarket {
   createdAt: string;
 }
 
+export type BrandRating = 'favorite' | 'good' | 'regular' | 'bad' | 'never';
+export interface BrandReview {
+  brand: string;
+  memberId: string;
+  rating: BrandRating;
+  note: string;
+  premium: number;
+}
+
 export interface Product {
+  brandReviews?: BrandReview[];
   id: string;
   groupKey?: string;
   name: string;
@@ -176,6 +186,7 @@ export interface ShoppingList {
 }
 
 export interface ShoppingListItem {
+  brand?: string;
   deferred?: boolean;
   id: string;
   listId: string;
@@ -215,6 +226,7 @@ export interface Purchase {
 }
 
 export interface PurchaseItem {
+  brand?: string;
   pricePending?: boolean;
   id: string;
   purchaseId: string;

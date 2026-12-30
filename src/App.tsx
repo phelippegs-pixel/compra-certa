@@ -1,3 +1,4 @@
+import { BrandContext, BrandHistory } from './components/Brands.tsx';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ClipboardList,
@@ -231,6 +232,8 @@ export default function App() {
 
         {/* Scrollable Content */}
         <main className="flex-1 w-full max-w-6xl mx-auto px-4 lg:px-8 pt-5 pb-24 lg:pb-10">
+          <BrandContext.Provider value={{ products, familyMembers, purchases, purchaseItems, priceRecords }}>
+          {!secondary && tab === 'history' && <BrandHistory />}
           {secondary === 'settings' ? (
             <SettingsScreen
               settings={settings}
@@ -407,6 +410,7 @@ export default function App() {
               onOpenReceipt={() => setSecondary('receipt')}
             />
           )}
+          </BrandContext.Provider>
         </main>
       </div>
 
