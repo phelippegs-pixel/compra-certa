@@ -4,7 +4,7 @@ import {
   ScanBarcode, Trash2, WifiOff,
 } from 'lucide-react';
 import { useRef, useState } from 'react';
-import { db } from '../db/database.ts';
+import { db, isReceiptAlreadyImported } from '../db/database.ts';
 import { importReceipt, receiptLineTotal } from '../db/checkout.ts';
 import { useOnlineStatus } from '../hooks/usePWA.ts';
 import { compressImageFile } from '../lib/calculations.ts';
@@ -12,7 +12,8 @@ import { createId, formatBRL, formatDateBR, normalizeText, todayISO } from '../l
 import type {
   ParsedReceiptData, Product, Purchase, ReceiptAlias, ReceiptRecord, StorageLocation, Supermarket,
 } from '../types/domain.ts';
-import { BarcodeScannerModal } from './BarcodeScannerModal.tsx';
+import { FiscalScanner } from './FiscalScanner.tsx';
+import { readFiscalCode } from '../lib/nfce.ts';
 import { ReceiptReview, emptyReceiptRow } from './ReceiptReview.tsx';
 
 const newPurchase = 'create_purchase';
@@ -51,6 +52,8 @@ export function ReceiptScreen({
   const [activeReceiptId, setActiveReceiptId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
+  const [lookingUp, setLookingUp] = useState(false);
+  const [retryCode, setRetryCode] = useState('');
   const [destination, setDestination] = useState('');
   const [saving, setSaving] = useState(false);
   const busy = useRef(false);
@@ -189,6 +192,54 @@ export function ReceiptScreen({
     }
   };
 
+  const readQr = async (code: string) => {
+    setQrOpen(false);
+    if (busy.current || !selectionValid) return;
+    const parsed = readFiscalCode(code);
+    if (!parsed) return;
+    if (!parsed.payload) {
+      await handleStartManualEntry(parsed.key);
+      return;
+    }
+    busy.current = true;
+    setProcessing(true);
+    setLookingUp(true);
+    setErrorMsg(null);
+    setRetryCode('');
+    try {
+      if (await isReceiptAlreadyImported(parsed.key)) {
+        setErrorMsg('Este cupom já foi importado. Nenhuma compra foi duplicada.');
+        return;
+      }
+      if (!isOnline) throw new Error();
+      const response = await fetch('/api/receipts/df', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }), signal: AbortSignal.timeout(22000),
+      });
+      if (!response.ok) throw new Error();
+      const { receipt } = await response.json();
+      if (receipt?.accessKey !== parsed.key || !receipt.items?.length) throw new Error();
+      const data = applyLearnedAliases(receipt);
+      for (const item of data.items) {
+        if (item.matchedProductId) continue;
+        const matches = products.filter(p => normalizeText(p.name) === normalizeText(item.rawName) && p.unit === item.unit);
+        if (matches.length === 1) item.matchedProductId = matches[0].id;
+      }
+      setActiveReceiptId(createId('rec'));
+      setDestination(selected);
+      setReviewData(data);
+      onToast('Nota do DF lida. Confira os itens e o total antes de registrar.', 'info');
+    } catch {
+      setRetryCode(code);
+      setErrorMsg(!isOnline ? 'Conecte-se para consultar a nota. Mantenha esta tela aberta ou salve fotos do cupom.'
+        : 'Não consegui obter todos os itens da Receita do DF. Tente novamente ou use Fotografar para ler o cupom inteiro. Nenhuma compra foi salva.');
+    } finally {
+      setProcessing(false);
+      setLookingUp(false);
+      busy.current = false;
+    }
+  };
+
   const handleConfirmImport = async (confirmRemovals: boolean) => {
     if (busy.current || !reviewData || !activeReceiptId || !selectionValid) return;
     busy.current = true;
@@ -245,6 +296,9 @@ export function ReceiptScreen({
       )}
       {!reviewData ? (
         <div className="space-y-4">
+          {lookingUp && <p role="status" className="text-sm flex items-center gap-2"><Loader2 className="animate-spin" size={18}/>Buscando itens na Receita do DF…</p>}
+          {retryCode && <button type="button" disabled={!isOnline || processing || !selectionValid}
+            onClick={() => void readQr(retryCode)} className="p-3 rounded-xl border disabled:opacity-50">Consultar QR Code novamente</button>}
           {!isOnline && (
             <div className="flex items-start gap-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 p-4 text-xs text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/50">
               <WifiOff className="w-4 h-4 shrink-0 mt-0.5" />
@@ -256,7 +310,7 @@ export function ReceiptScreen({
 
           <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5 space-y-4">
             <p className="text-sm text-slate-600 dark:text-slate-300">
-              Fotografe o cupom em até 5 partes. A leitura por IA envia as fotos e os nomes dos produtos ao serviço de interpretação. Para guardar as fotos apenas neste aparelho, escolha salvar offline.
+              Use o QR Code da NFC-e do DF para buscar os itens na Receita. Ou fotografe o cupom em até 5 partes. A leitura por IA envia as fotos e os nomes dos produtos ao serviço de interpretação.
             </p>
 
             <input
@@ -413,19 +467,7 @@ export function ReceiptScreen({
         />
       )}
 
-      <BarcodeScannerModal
-        open={qrOpen}
-        onClose={() => setQrOpen(false)}
-        onDetected={code => {
-          const key = code.match(/\d{44}/)?.[0];
-          if (key) {
-            void handleStartManualEntry(key);
-            onToast('Chave lida. Confira os itens e valores no cupom.', 'info');
-          } else {
-            onToast('A chave fiscal não foi encontrada. Fotografe o cupom.', 'warning');
-          }
-        }}
-      />
+      {qrOpen && <FiscalScanner onClose={() => setQrOpen(false)} onRead={readQr}/>}
     </div>
   );
 }
