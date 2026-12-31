@@ -75,6 +75,8 @@ export function parseDF(html: string, key: string): ParsedReceiptData {
     purchaseDate: date[3] + '-' + date[2] + '-' + date[1], totalAmount, items, warnings: [...warnings] };
 }
 
+export class VerificationRequired extends Error {}
+
 // Only the official DF viewer receives the fiscal payload. No arbitrary URL, cookies or redirects.
 export async function consultDF(code: string, send = fetch) {
   const data = readFiscalCode(code);
@@ -88,6 +90,7 @@ export async function consultDF(code: string, send = fetch) {
     if (next && result.status >= 300 && result.status < 400) {
       await result.body?.cancel();
       url = new URL(next, url);
+      if (url.href.startsWith(base) && /\/captcha\b/i.test(url.pathname)) throw new VerificationRequired();
       if (url.href.startsWith(base) && !/\/Error\//i.test(url.pathname)) continue;
       break;
     }
@@ -104,7 +107,9 @@ export async function consultDF(code: string, send = fetch) {
         chunks.push(part.value);
       }
     } finally { await reader.cancel(); }
-    return parseDF(Buffer.concat(chunks).toString('utf8'), data.key);
+    const html = Buffer.concat(chunks).toString('utf8');
+    if (/<title[^>]*>\s*captcha\b/i.test(html)) throw new VerificationRequired();
+    return parseDF(html, data.key);
   }
   throw new Error('Consulta indisponível');
 }
@@ -124,7 +129,11 @@ export const readDF: RequestHandler = async (req, res) => {
   active++;
   try {
     res.json({ receipt: await consultDF(code) });
-  } catch {
+  } catch (error) {
+    if (error instanceof VerificationRequired) {
+      res.status(422).json({ verificationRequired: true, error: 'A Receita do DF pediu uma verificação no navegador.' });
+      return;
+    }
     res.status(422).json({ error: 'A Receita do DF não retornou uma nota completa. Tente novamente ou fotografe o cupom inteiro.' });
   } finally { active--; }
 };

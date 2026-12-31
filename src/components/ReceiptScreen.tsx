@@ -13,7 +13,7 @@ import type {
   ParsedReceiptData, Product, Purchase, ReceiptAlias, ReceiptRecord, StorageLocation, Supermarket,
 } from '../types/domain.ts';
 import { FiscalScanner } from './FiscalScanner.tsx';
-import { readFiscalCode } from '../lib/nfce.ts';
+import { fiscalLink, readCopiedNote, readFiscalCode } from '../lib/nfce.ts';
 import { ReceiptReview, emptyReceiptRow } from './ReceiptReview.tsx';
 
 const newPurchase = 'create_purchase';
@@ -54,6 +54,9 @@ export function ReceiptScreen({
   const [qrOpen, setQrOpen] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
   const [retryCode, setRetryCode] = useState('');
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasted, setPasted] = useState('');
+  const [verification, setVerification] = useState(false);
   const [destination, setDestination] = useState('');
   const [saving, setSaving] = useState(false);
   const busy = useRef(false);
@@ -192,6 +195,24 @@ export function ReceiptScreen({
     }
   };
 
+  const reviewFiscal = (receipt: ParsedReceiptData) => {
+    const data = applyLearnedAliases(receipt);
+    for (const item of data.items) {
+      if (item.matchedProductId) continue;
+      const matches = products.filter(p => normalizeText(p.name) === normalizeText(item.rawName) && p.unit === item.unit);
+      if (matches.length === 1) item.matchedProductId = matches[0].id;
+    }
+    setActiveReceiptId(createId('rec'));
+    setDestination(selected);
+    setReviewData(data);
+    setPasted('');
+    setErrorMsg(null);
+    setRetryCode('');
+    setPasteOpen(false);
+    setVerification(false);
+    onToast('Nota do DF lida. Confira os itens e o total antes de registrar.', 'info');
+  };
+
   const readQr = async (code: string) => {
     setQrOpen(false);
     if (busy.current || !selectionValid) return;
@@ -204,6 +225,9 @@ export function ReceiptScreen({
     busy.current = true;
     setProcessing(true);
     setLookingUp(true);
+    setVerification(false);
+    setPasteOpen(false);
+    setPasted('');
     setErrorMsg(null);
     setRetryCode('');
     try {
@@ -216,19 +240,16 @@ export function ReceiptScreen({
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code }), signal: AbortSignal.timeout(22000),
       });
-      if (!response.ok) throw new Error();
-      const { receipt } = await response.json();
-      if (receipt?.accessKey !== parsed.key || !receipt.items?.length) throw new Error();
-      const data = applyLearnedAliases(receipt);
-      for (const item of data.items) {
-        if (item.matchedProductId) continue;
-        const matches = products.filter(p => normalizeText(p.name) === normalizeText(item.rawName) && p.unit === item.unit);
-        if (matches.length === 1) item.matchedProductId = matches[0].id;
+      const { receipt, verificationRequired } = await response.json();
+      if (verificationRequired) {
+        setRetryCode(code);
+        setVerification(true);
+        setPasteOpen(true);
+        return;
       }
-      setActiveReceiptId(createId('rec'));
-      setDestination(selected);
-      setReviewData(data);
-      onToast('Nota do DF lida. Confira os itens e o total antes de registrar.', 'info');
+      if (!response.ok) throw new Error();
+      if (receipt?.accessKey !== parsed.key || !receipt.items?.length) throw new Error();
+      reviewFiscal(receipt);
     } catch {
       setRetryCode(code);
       setErrorMsg(!isOnline ? 'Conecte-se para consultar a nota. Mantenha esta tela aberta ou salve fotos do cupom.'
@@ -297,8 +318,30 @@ export function ReceiptScreen({
       {!reviewData ? (
         <div className="space-y-4">
           {lookingUp && <p role="status" className="text-sm flex items-center gap-2"><Loader2 className="animate-spin" size={18}/>Buscando itens na Receita do DF…</p>}
-          {retryCode && <button type="button" disabled={!isOnline || processing || !selectionValid}
+          {retryCode && !verification && <button type="button" disabled={!isOnline || processing || !selectionValid}
             onClick={() => void readQr(retryCode)} className="p-3 rounded-xl border disabled:opacity-50">Consultar QR Code novamente</button>}
+          {retryCode && <section className="rounded-2xl border border-emerald-400 p-4 space-y-3 text-sm">
+            <h2 className="font-bold">{verification ? 'QR Code lido. A Receita do DF pediu uma verificação.' : 'Consultar diretamente na Receita do DF'}</h2>
+            <p>Abra a nota e faça a verificação no navegador. Na página dos produtos, toque e segure um texto, escolha <strong>Selecionar tudo → Copiar</strong> e volte para colar aqui.</p>
+            <a href={fiscalLink(retryCode)} target="_blank" rel="noopener noreferrer" onClick={() => setPasteOpen(true)}
+              className="block text-center rounded-xl bg-emerald-700 text-white font-semibold p-3">Abrir nota na Receita do DF ↗</a>
+          </section>}
+          {!lookingUp && (pasteOpen ? <section className="rounded-xl border p-3 space-y-2">
+            <label className="block text-sm font-semibold">Colar nota da Receita do DF
+              <textarea value={pasted} onChange={e => setPasted(e.target.value)} maxLength={150000}
+                className="mt-2 block p-3 w-full rounded-xl border bg-transparent text-base font-normal" rows={3}
+                placeholder="Cole o texto completo da nota, incluindo a chave e o total"/>
+            </label>
+            <p className="text-xs">A leitura do texto é feita neste aparelho. Só os dados da compra confirmada entram na casa.</p>
+            <div className="flex gap-2">
+              <button type="button" disabled={!pasted.trim() || processing || !selectionValid} onClick={() => {
+                try { reviewFiscal(readCopiedNote(pasted, readFiscalCode(retryCode)?.key)); }
+                catch (err) { setErrorMsg(err instanceof Error ? err.message : 'Confira a nota.'); }
+              }} className="p-3 rounded-xl bg-emerald-700 text-white disabled:opacity-50">Conferir produtos</button>
+              <button type="button" className="p-3" onClick={() => { setPasteOpen(false); setPasted(''); setRetryCode(''); setErrorMsg(null); }}>Cancelar</button>
+            </div>
+          </section> : <button type="button" onClick={() => setPasteOpen(true)}
+            className="p-3 border rounded-xl text-sm font-medium">Colar nota da Receita do DF</button>)}
           {!isOnline && (
             <div className="flex items-start gap-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 p-4 text-xs text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/50">
               <WifiOff className="w-4 h-4 shrink-0 mt-0.5" />
