@@ -187,9 +187,9 @@ export default function App() {
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 lg:pl-60 flex flex-col min-h-screen">
+      <div className="flex-1 min-w-0 lg:pl-60 flex flex-col min-h-screen">
         {/* Compact Top Bar */}
-        <header className="sticky top-0 z-30 h-14 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800 px-4 lg:px-8 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 min-h-14 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800 px-3 lg:px-8 flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => navigateTab('home')}
@@ -198,7 +198,7 @@ export default function App() {
             <div className="h-8 w-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
               <ShoppingBasket className="w-4 h-4" />
             </div>
-            <span className="text-base font-bold tracking-tight whitespace-nowrap">Compra Certa</span>
+            <span className="text-base font-bold tracking-tight leading-tight">Compra Certa</span>
           </button>
 
           <div className="hidden lg:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -212,7 +212,7 @@ export default function App() {
             {house.state && (
               <button type="button" onClick={() => setSecondary('settings')}
                 className={`text-xs font-semibold px-2 py-2 rounded-xl ${house.issue || house.conflict || !isOnline ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-900'}`}>
-                {house.status}
+                <span className="inline-block max-w-[28vw] leading-tight">{house.status}</span>
               </button>
             )}
             {!isOnline && !house.state && (
