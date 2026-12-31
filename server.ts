@@ -7,6 +7,7 @@ import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
 import { householdRouter } from './server/households.ts';
+import { readDF } from './server/nfce.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -103,6 +104,7 @@ async function startServer() {
   const app = express();
   app.disable('x-powered-by');
   app.use('/api/household', householdRouter());
+  app.post('/api/receipts/df', express.json({ limit: '4kb' }), readDF);
   app.use(express.json({ limit: '15mb' }));
 
   app.get('/api/health', (_req, res) => {

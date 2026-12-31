@@ -20,6 +20,14 @@ Organize a despensa, monte a lista, compare ofertas e registre o que pagou no ca
 - Ao voltar a ter internet, abra o aplicativo e confira o estado da sincronização. A leitura automática de cupons depende de internet. O tema, a posição na tela e os rascunhos de ofertas ficam em cada aparelho.
 - Alterações independentes são combinadas. Se o mesmo dado mudar de formas incompatíveis, abra **Casa compartilhada** para baixar as duas versões e escolher qual manter. Quando há risco de duplicar uma compra ou movimentação de estoque, a escolha vale para a base inteira.
 
+## Lançar uma compra pelo QR Code do DF
+
+1. Abra **Registrar cupom**. Se já finalizou a lista no caixa, selecione a compra correspondente. Caso contrário, escolha **É outra compra · Registrar nova**.
+2. Toque em **QR Code**. Enquadre o código da NFC-e inteira na câmera, escolha uma foto do código ou cole o link fiscal completo. A chave de 44 dígitos digitada sozinha abre o lançamento manual.
+3. Confira produtos, associações com a despensa, unidades e total pago. Só confirme quando os valores estiverem corretos. A mesma chave não pode ser importada duas vezes.
+
+A leitura do QR acontece no aparelho. Para consultar os itens, o aplicativo envia o código ao servidor, que consulta o visualizador da Receita do Distrito Federal por HTTPS. Mantenha o link da nota em particular. Se o portal estiver indisponível, exigir verificação adicional ou devolver uma nota incompleta, use **Fotografar** com o cupom inteiro e **Interpretar com IA**. Essa alternativa também atende cupons de outros estados.
+
 ## Executar o projeto
 
 Use Node.js 24 e Bun. Instale as dependências e inicie o servidor de desenvolvimento.
