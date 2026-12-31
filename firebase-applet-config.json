@@ -3,6 +3,7 @@
   "appId": "1:767243872221:web:e4866069733834fddf7834",
   "apiKey": "AIzaSyDkjC5vTjxE1cirRBMGqu6av0hOCCxGI6M",
   "authDomain": "peppy-palisade-mq6d2.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-compracerta-1aa95f8a-83d0-477c-8ca0-ba456133e79d",
   "storageBucket": "peppy-palisade-mq6d2.firebasestorage.app",
   "messagingSenderId": "767243872221",
   "measurementId": "",

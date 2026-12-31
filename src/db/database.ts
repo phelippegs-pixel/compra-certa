@@ -446,9 +446,18 @@ export async function addPriceRecord(params: {
 
   await db.priceRecords.put(rec);
   if (params.sourceType === 'paid' || params.sourceType === 'receipt') {
+    const product = params.sourceType === 'paid' && !params.purchaseId
+      ? await db.products.get(params.productId)
+      : undefined;
+    const paidPerStockUnit = product
+      ? params.pricePaid / convertQuantity(params.packageSize * (params.unitsPerPackage ?? 1), params.unit, product.unit)
+      : undefined;
     await db.products.update(params.productId, {
       lastNormalizedPrice: norm.pricePerRefUnit,
       lastSupermarketId: params.supermarketId,
+      ...(paidPerStockUnit && Number.isFinite(paidPerStockUnit) && paidPerStockUnit > 0
+        ? { lastPaidPrice: paidPerStockUnit }
+        : {}),
     });
   }
   await queueSyncOp('priceRecord', rec.id, 'create', rec);

@@ -35,6 +35,7 @@ import {
   buildPurchaseRecommendation,
   computePriceAnalytics,
   computeProductSummary,
+  getProductUnitCost,
 } from '../lib/calculations.ts';
 import {
   createId,
@@ -46,6 +47,7 @@ import {
   formatUnitPriceBRL,
   parseNumberBR,
 } from '../lib/format.ts';
+import { convertQuantity } from '../lib/units.ts';
 import type {
   AppSettings,
   Category,
@@ -556,6 +558,38 @@ export function ProductDetailView({
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             Último: {analytics.lastPaid ? formatUnitPriceBRL(analytics.lastPaid, analytics.normalizedUnit) : '—'}
           </p>
+          {(() => {
+            if (!analytics.lastPaid || !['kg', 'L', 'un', 'm'].includes(analytics.normalizedUnit)) return null;
+            const unitRef = analytics.normalizedUnit as 'kg' | 'L' | 'un' | 'm';
+            let lastPaidInStockUnit = 0;
+            try {
+              lastPaidInStockUnit = analytics.lastPaid / convertQuantity(1, unitRef, product.unit);
+            } catch {
+              return null;
+            }
+            const currentUnitCost = getProductUnitCost(product);
+            const diverges =
+              lastPaidInStockUnit > 0 &&
+              currentUnitCost > 0 &&
+              Math.abs(currentUnitCost - lastPaidInStockUnit) / Math.max(currentUnitCost, lastPaidInStockUnit) > 0.02;
+            if (!diverges) return null;
+            return (
+              <button
+                type="button"
+                onClick={async () => {
+                  await db.products.update(product.id, {
+                    lastPaidPrice: lastPaidInStockUnit,
+                    averageCost: lastPaidInStockUnit,
+                    lastUpdatedAt: new Date().toISOString(),
+                  });
+                  onToast('Valor em estoque atualizado pelo último preço pago.');
+                }}
+                className="mt-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 underline underline-offset-2 cursor-pointer"
+              >
+                Atualizar estoque pelo último preço
+              </button>
+            );
+          })()}
         </div>
         <div className="rounded-2xl bg-white dark:bg-slate-900 p-4 border border-slate-200/80 dark:border-slate-800">
           <p className="text-xs text-slate-500 dark:text-slate-400">Referência de preço</p>

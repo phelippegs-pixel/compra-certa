@@ -2,7 +2,7 @@ import { Camera, Image as ImageIcon, ScanBarcode, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { db, queueSyncOp, saveProductEdit } from '../db/database.ts';
 import { compressImageFile } from '../lib/calculations.ts';
-import { createId, parseNumberBR, todayISO } from '../lib/format.ts';
+import { createId, formatBRL, parseNumberBR, todayISO } from '../lib/format.ts';
 import { UNIT_LIST } from '../lib/units.ts';
 import type {
   Category,
@@ -59,6 +59,7 @@ export function ProductFormModal({
   const [controlMethod, setControlMethod] = useState<StockControlMethod>('auto');
   const [expiryDate, setExpiryDate] = useState('');
   const [lastPaidPrice, setLastPaidPrice] = useState('');
+  const [syncAverageCost, setSyncAverageCost] = useState(false);
   const [lastSupermarketId, setLastSupermarketId] = useState('');
   const [isFavorite, setIsFavorite] = useState(false);
   const [autoReplenish, setAutoReplenish] = useState(true);
@@ -91,6 +92,7 @@ export function ProductFormModal({
       setLastPaidPrice(
         editingProduct.lastPaidPrice ? String(editingProduct.lastPaidPrice).replace('.', ',') : '',
       );
+      setSyncAverageCost(false);
       setLastSupermarketId(editingProduct.lastSupermarketId ?? '');
       setIsFavorite(editingProduct.isFavorite);
       setAutoReplenish(editingProduct.autoReplenish);
@@ -115,6 +117,7 @@ export function ProductFormModal({
       setControlMethod('auto');
       setExpiryDate('');
       setLastPaidPrice('');
+      setSyncAverageCost(false);
       setLastSupermarketId('');
       setIsFavorite(false);
       setAutoReplenish(true);
@@ -174,6 +177,11 @@ export function ProductFormModal({
           controlMethod,
           expiryDate: expiryDate || undefined,
           lastPaidPrice: priceNum > 0 ? priceNum : editingProduct.lastPaidPrice,
+          averageCost:
+            priceNum > 0 &&
+            (syncAverageCost || Math.abs(priceNum - (editingProduct.lastPaidPrice ?? 0)) > 0.0001)
+              ? priceNum
+              : editingProduct.averageCost,
           lastSupermarketId: lastSupermarketId || undefined,
           isFavorite,
           autoReplenish,
@@ -592,6 +600,22 @@ export function ProductFormModal({
                     placeholder="0,00"
                     className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm font-mono tabular-nums"
                   />
+                  {editingProduct &&
+                    editingProduct.averageCost !== undefined &&
+                    editingProduct.averageCost > 0 &&
+                    Math.abs(editingProduct.averageCost - (parseNumberBR(lastPaidPrice) || 0)) > 0.01 && (
+                      <label className="mt-1.5 flex items-start gap-2 text-[11px] text-amber-700 dark:text-amber-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={syncAverageCost || Math.abs((parseNumberBR(lastPaidPrice) || 0) - (editingProduct.lastPaidPrice ?? 0)) > 0.0001}
+                          onChange={(e) => setSyncAverageCost(e.target.checked)}
+                          className="mt-0.5 accent-emerald-600"
+                        />
+                        <span>
+                          Atualizar custo médio do estoque ({formatBRL(editingProduct.averageCost)}/{unit}) para este valor
+                        </span>
+                      </label>
+                    )}
                 </div>
               </div>
 
