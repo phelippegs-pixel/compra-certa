@@ -2,17 +2,21 @@ import { useEffect, useRef, useState } from 'react';
 import { Camera, Image as Picture, X } from 'lucide-react';
 import { readFiscalCode } from '../lib/nfce.ts';
 
-async function decode(source: HTMLVideoElement | ImageBitmap, max: number) {
+async function decode(source: HTMLVideoElement | ImageBitmap, max: number, center = false) {
   const width = source instanceof HTMLVideoElement ? source.videoWidth : source.width;
   const height = source instanceof HTMLVideoElement ? source.videoHeight : source.height;
   if (!width || !height) return;
   const { default: jsQR } = await import('jsqr');
   const canvas = document.createElement('canvas');
-  const ratio = Math.min(1, max / Math.max(width, height));
-  canvas.width = Math.round(width * ratio);
-  canvas.height = Math.round(height * ratio);
+  // Downscaling a full HD frame can erase the individual squares of a printed QR.
+  const side = Math.min(width, height, max);
+  const w = center ? side : width;
+  const h = center ? side : height;
+  const ratio = Math.min(1, max / Math.max(w, h));
+  canvas.width = Math.round(w * ratio);
+  canvas.height = Math.round(h * ratio);
   const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+  ctx.drawImage(source, Math.floor((width - w) / 2), Math.floor((height - h) / 2), w, h, 0, 0, canvas.width, canvas.height);
   const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
   return jsQR(image.data, image.width, image.height, { inversionAttempts: 'dontInvert' })?.data;
 }
@@ -23,6 +27,7 @@ export function FiscalScanner({ onClose, onRead }: { onClose: () => void; onRead
   const [camera, setCamera] = useState(true);
   const [manual, setManual] = useState('');
   const [reading, setReading] = useState(false);
+  const [hint, setHint] = useState(false);
   const finished = useRef(false);
   const submit = (raw: string) => {
     if (finished.current) return;
@@ -41,20 +46,49 @@ export function FiscalScanner({ onClose, onRead }: { onClose: () => void; onRead
     let closed = false;
     let stream: MediaStream | undefined;
     let timer: ReturnType<typeof setTimeout>;
+    let helpTimer: ReturnType<typeof setTimeout>;
+    setHint(false);
     const stop = () => stream?.getTracks().forEach(track => track.stop());
     const start = async () => {
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+          audio: false,
+        });
         if (closed || !video.current) return stop();
         const player = video.current;
         player.srcObject = stream;
         await player.play();
         if (closed) return;
+        const track = stream.getVideoTracks()[0];
+        const caps = track.getCapabilities?.() as (MediaTrackCapabilities & { focusMode?: string[] }) | undefined;
+        if (caps?.focusMode?.includes('continuous')) {
+          void track.applyConstraints({ advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet] }).catch(() => {});
+        }
+        let native: InstanceType<NonNullable<Window['BarcodeDetector']>> | undefined;
+        try {
+          if (window.BarcodeDetector) native = new window.BarcodeDetector({ formats: ['qr_code'] });
+        } catch { /* The browser may support only linear barcodes. */ }
+        helpTimer = setTimeout(() => { if (!closed) setHint(true); }, 4500);
+        let frame = 0;
+        let detecting = false;
         const scan = async () => {
           if (closed || finished.current) return;
+          // Run both readers independently. A missing or stalled native service
+          // must not prevent the local decoder from scanning subsequent frames.
+          if (native && !detecting && player.readyState >= 2) {
+            detecting = true;
+            const detector = native;
+            void Promise.resolve().then(() => detector.detect(player)).then(codes => {
+              if (closed || finished.current) return;
+              const match = codes.find(c => readFiscalCode(c.rawValue)?.payload);
+              if (match) callback.current(match.rawValue);
+            }).catch(() => { native = undefined; }).finally(() => { detecting = false; });
+          }
           try {
-            const value = await decode(player, 800);
-            if (!closed && value) callback.current(value);
+            const crop = frame++ % 3 !== 2;
+            const value = await decode(player, crop ? 760 : 1100, crop);
+            if (!closed && value && !finished.current) callback.current(value);
           } catch {
             if (!closed) setError('Não foi possível ler a imagem. Cole o link ou fotografe o cupom completo na tela anterior.');
           }
@@ -69,7 +103,7 @@ export function FiscalScanner({ onClose, onRead }: { onClose: () => void; onRead
       }
     };
     void start();
-    return () => { closed = true; clearTimeout(timer); stop(); };
+    return () => { closed = true; clearTimeout(timer); clearTimeout(helpTimer); stop(); };
   }, [camera]);
 
   const fromFile = async (file: File) => {
@@ -79,7 +113,7 @@ export function FiscalScanner({ onClose, onRead }: { onClose: () => void; onRead
     let bitmap: ImageBitmap | undefined;
     try {
       bitmap = await createImageBitmap(file);
-      const result = await decode(bitmap, 1920);
+      const result = await decode(bitmap, 1920) || await decode(bitmap, 1100, true);
       if (!result) throw new Error();
       callback.current(result);
     } catch {
@@ -95,7 +129,15 @@ export function FiscalScanner({ onClose, onRead }: { onClose: () => void; onRead
         <button type="button" className="p-3" aria-label="Fechar leitor" onClick={() => { finished.current = true; onClose(); }}><X size={20}/></button>
       </div>
       <p className="text-sm">Enquadre o quadrado inteiro. O app consulta a Receita do DF e mostra os produtos antes de salvar.</p>
-      {camera && <video ref={video} playsInline muted className="rounded-xl bg-black w-full max-h-[34dvh] object-contain" />}
+      {camera && <>
+        <div className="relative mx-auto w-full max-w-[36dvh] aspect-square overflow-hidden rounded-xl bg-black">
+          <video ref={video} playsInline muted autoPlay className="w-full h-full object-cover" />
+          <div aria-hidden="true" className="absolute inset-[16%] rounded-xl border-2 border-emerald-400 shadow-[0_0_0_999px_rgba(0,0,0,0.28)]"/>
+        </div>
+        <p role="status" className="text-sm font-medium text-emerald-800 dark:text-emerald-300">
+          {hint ? 'Aproxime até o código preencher a moldura. Se ficar borrado, afaste um pouco e evite reflexos.' : 'Procurando QR Code no centro da imagem…'}
+        </p>
+      </>}
       {error && <p role="alert" className="text-sm text-amber-700 dark:text-amber-300">{error}</p>}
       <label className="flex items-center gap-2 justify-center p-3 border rounded-xl cursor-pointer">
         <Picture size={18}/>{reading ? 'Lendo imagem…' : 'Escolher foto do QR Code'}
