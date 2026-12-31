@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { conflictingSize, readableName } from '../lib/receiptNames.ts';
+import { prepareContent } from '../lib/content.ts';
 import { db, isReceiptAlreadyImported } from '../db/database.ts';
 import { importReceipt, receiptLineTotal } from '../db/checkout.ts';
 import { useOnlineStatus } from '../hooks/usePWA.ts';
@@ -123,13 +124,13 @@ export function ReceiptScreen({
         const known = aliasMap.get(normalizeText(it.rawName));
         const match = products.find(p => p.id === (known || it.matchedProductId));
         const mismatch = conflictingSize(it.rawName, match?.name ?? suggested);
-        return {
+        return prepareContent({
           ...it, matchedProductId: mismatch ? '' : match?.id ?? '',
           suggestedProductName: conflictingSize(it.rawName, suggested) ? it.rawName : suggested,
           confidence: mismatch ? 'low' as const : it.confidence,
           targetLocationId: locationId, include: true,
           totalPrice: receiptLineTotal(it),
-        };
+        }, products, aliases);
       }),
     };
   };

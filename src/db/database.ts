@@ -203,6 +203,7 @@ export async function queueSyncOp(
  * Records a stock movement atomically and updates product stock + confidence + optional weighted avg cost.
  */
 type MovementParams = {
+  stockLink?: string;
   productId: string;
   quantityDelta: number;
   type: MovementType;
@@ -241,6 +242,7 @@ export async function recordStockMovement(params: MovementParams): Promise<Stock
 
 async function applyMovement(params: MovementParams): Promise<StockMovement | null> {
   const product = await db.products.get(params.productId);
+  if (product?.mergedIntoId) throw new Error('Este cadastro foi unificado. Abra o produto principal.');
   if (!product) return null;
 
   if (params.idempotencyKey) {
@@ -299,6 +301,7 @@ async function applyMovement(params: MovementParams): Promise<StockMovement | nu
     totalValue: params.unitPrice ? Math.abs(delta) * params.unitPrice : undefined,
     notes: params.notes,
     reversesId: params.reversesId,
+    stockLink: params.stockLink,
   };
 
   await db.transaction('rw', [db.products, db.stockMovements, db.stockBatches, db.pendingSyncOps], async () => {
@@ -369,7 +372,7 @@ async function applyMovement(params: MovementParams): Promise<StockMovement | nu
 /** Reverses a recent stock movement cleanly while preserving full audit trail. */
 export async function reverseStockMovement(movementId: string): Promise<boolean> {
   const original = await db.stockMovements.get(movementId);
-  if (!original || original.reversedById || original.type === 'reversal') return false;
+  if (!original || original.stockLink || original.reversedById || original.type === 'reversal') return false;
   const product = await db.products.get(original.productId);
   if (!product) return false;
 

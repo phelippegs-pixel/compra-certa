@@ -139,7 +139,7 @@ export function compareReceipt(data: ParsedReceiptData, original: PurchaseItem[]
   function groupFor(id: string | undefined, label: string, unit: UnitCode) {
     const product = id ? byId.get(id) : undefined;
     const name = product?.name || label.trim();
-    if (id && !product) throw new Error('Revise a associação de ' + name + ' com a despensa.');
+    if (id && (!product || product.mergedIntoId)) throw new Error('Revise a associação de ' + name + ' com a despensa.');
     if (!name) throw new Error('Preencha o nome ou selecione um produto da despensa.');
     const key = id || 'new:' + normalizeText(name) + ':' + unit;
     let group = groups.get(key);
@@ -181,7 +181,7 @@ function newProductFor(g: Reconciliation, row: ParsedReceiptItem, now: string): 
   return {
     id: createId('prod'), name: g.name, categoryId: 'cat_outros',
     locationId: row.targetLocationId || 'loc_despensa',
-    packageSize: row.quantity, unit: g.unit, unitsPerPackage: 1, currentStock: 0,
+    packageSize: row.packageContent?.size ?? row.quantity, unit: g.unit, unitsPerPackage: 1, currentStock: 0,
     minStock: 0, idealStock: g.qty, controlMethod: 'auto', stockConfidence: 'confirmed',
     lastUpdatedAt: now, isFavorite: false, autoReplenish: true, monitoringEnabled: true,
     createdAt: now,
@@ -263,12 +263,25 @@ export async function importReceipt(args: {
           unit: g.unit, packageSize: product.packageSize, unitPrice, discount: g.discount,
           totalPrice: g.total, pricePending: false,
         });
-        await addPriceRecord({
-          productId: product.id, supermarketId: market.id, supermarketName: market.name,
-          brand, date: purchase.purchaseDate, pricePaid: g.total,
-          packageSize: g.qty, unit: g.unit, sourceType: 'receipt', purchaseId: purchase.id,
-          idempotencyKey: 'receipt-price:' + receiptId + ':' + product.id,
-        });
+        // One stock balance, separate price observations for the actual package sizes.
+        const packs = new Map<number, { count: number; paid: number }>();
+        for (const index of g.indexes) {
+          const row = data.items[index];
+          const count = row.packageContent?.count ?? 1;
+          const size = quantity(row.quantity / count, row.unit, g.unit, g.name);
+          const pack = packs.get(size) ?? { count: 0, paid: 0 };
+          pack.count += count;
+          pack.paid = money(pack.paid + receiptLineTotal(row));
+          packs.set(size, pack);
+        }
+        for (const [size, pack] of packs) {
+          await addPriceRecord({
+            productId: product.id, supermarketId: market.id, supermarketName: market.name,
+            brand, date: purchase.purchaseDate, pricePaid: pack.paid,
+            packageSize: size, unitsPerPackage: pack.count, unit: g.unit, sourceType: 'receipt', purchaseId: purchase.id,
+            idempotencyKey: 'receipt-price:' + receiptId + ':' + product.id + ':' + size,
+          });
+        }
       }
       // A later receipt can correct a price without changing the physical stock.
       // Keep the last paid reference chronological even when reconciling an older order.

@@ -554,7 +554,7 @@ export function PantryScreen({
         open={scannerOpen}
         onClose={() => setScannerOpen(false)}
         onDetected={(code) => {
-          const found = products.find((p) => p.barcode === code);
+            const found = products.find((p) => p.barcode === code || p.linkedBarcodes?.includes(code));
           if (found) {
             onSelectProduct(found);
           } else {

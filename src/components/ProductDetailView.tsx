@@ -1,4 +1,5 @@
 import { BrandPanel } from './Brands.tsx';
+import { LinkStock } from './LinkStock.tsx';
 import {
   ArrowLeft,
   ArrowRightLeft,
@@ -370,6 +371,7 @@ export function ProductDetailView({
           </div>
         </div>
 
+        <LinkStock key={product.id} product={product} onToast={onToast} />
         {/* Special control methods */}
         {product.controlMethod === 'percentage' && (
           <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800">
@@ -676,7 +678,7 @@ export function ProductDetailView({
                       {m.quantityDelta > 0 ? '+' : ''}
                       {formatNumberBR(m.quantityDelta, 2)}
                     </span>
-                    {!m.reversedById && m.type !== 'reversal' && (
+                    {!m.reversedById && !m.stockLink && m.type !== 'reversal' && (
                       <button
                         type="button"
                         onClick={async () => {

@@ -79,6 +79,8 @@ export interface BrandReview {
 }
 
 export interface Product {
+  mergedIntoId?: string;
+  linkedBarcodes?: string[];
   brandReviews?: BrandReview[];
   id: string;
   groupKey?: string;
@@ -129,6 +131,7 @@ export interface StockBatch {
 }
 
 export interface StockMovement {
+  stockLink?: string;
   id: string;
   idempotencyKey: string;
   productId: string;
@@ -282,6 +285,7 @@ export interface ReceiptRecord {
 }
 
 export interface ParsedReceiptItem {
+  packageContent?: { count: number; size: number; unit: UnitCode };
   rawName: string;
   suggestedProductName: string;
   matchedProductId?: string;
