@@ -61,7 +61,7 @@ export default function App() {
   const locations = useLiveQuery(() => db.storageLocations.orderBy('sortOrder').toArray(), []) ?? [];
   const supermarkets = useLiveQuery(() => db.supermarkets.orderBy('name').toArray(), []) ?? [];
   const familyMembers = useLiveQuery(() => db.familyMembers.toArray(), []) ?? [];
-  const products = useLiveQuery(() => db.products.toArray(), []) ?? [];
+  const products = useLiveQuery(() => db.products.filter(p => !p.mergedIntoId).toArray(), []) ?? [];
   const batches = useLiveQuery(() => db.stockBatches.toArray(), []) ?? [];
   const movements = useLiveQuery(() => db.stockMovements.toArray(), []) ?? [];
   const lists = useLiveQuery(() => db.shoppingLists.toArray(), []) ?? [];
