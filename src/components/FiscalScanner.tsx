@@ -128,7 +128,7 @@ export function FiscalScanner({ onClose, onRead }: { onClose: () => void; onRead
         <h2 className="font-bold">QR Code do cupom · DF</h2>
         <button type="button" className="p-3" aria-label="Fechar leitor" onClick={() => { finished.current = true; onClose(); }}><X size={20}/></button>
       </div>
-      <p className="text-sm">Enquadre o quadrado inteiro. O app consulta a Receita do DF e mostra os produtos antes de salvar.</p>
+      <p className="text-sm">Enquadre o código inteiro. Se a consulta falhar, o site da Receita do DF será aberto para você baixar o PDF e voltar ao app.</p>
       {camera && <>
         <div className="relative mx-auto w-full max-w-[36dvh] aspect-square overflow-hidden rounded-xl bg-black">
           <video ref={video} playsInline muted autoPlay className="w-full h-full object-cover" />

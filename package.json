@@ -30,6 +30,7 @@
     "jsqr": "^1.4.0",
     "lucide-react": "^0.546.0",
     "node-html-parser": "^9.1.0",
+    "pdfjs-dist": "^6.5.438",
     "pg": "^8.23.1",
     "postgres": "^4.4.0",
     "react": "^19.0.1",

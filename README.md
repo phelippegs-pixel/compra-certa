@@ -28,7 +28,11 @@ Organize a despensa, monte a lista, compare ofertas e registre o que pagou no ca
 
 A leitura do QR acontece no aparelho. Para consultar os itens, o aplicativo envia o código ao servidor, que consulta o visualizador da Receita do Distrito Federal por HTTPS. Mantenha o link da nota em particular.
 
-Se a Receita pedir uma verificação, toque em **Abrir nota na Receita do DF**, conclua a verificação no navegador e aguarde aparecerem os produtos. Toque e segure um texto na página, escolha **Selecionar tudo → Copiar** e volte ao aplicativo. Cole a página completa em **Colar nota da Receita do DF** e toque em **Conferir produtos**. O texto é processado no aparelho. Quando a consulta foi iniciada pelo QR, o app confere também se a chave é a mesma. A verificação no navegador não libera a consulta automática do servidor.
+Se a consulta automática falhar ou exigir verificação, o app tenta abrir a Receita do DF. Se necessário, toque em **Abrir nota na Receita do DF**. Faça a verificação e baixe o PDF da nota com os itens. Se a página não oferecer o arquivo, use **Imprimir → Salvar como PDF** no navegador. Volte a **Registrar cupom → Importar PDF da nota** e selecione o arquivo.
+
+O leitor aceita um PDF de até 15 MB e 5 páginas, limitado a 5 partes renderizadas. Primeiro, tenta reconhecer o texto estruturado no próprio aparelho. Também é possível copiar a página completa e usar **Colar nota da Receita do DF**. Para um PDF digitalizado ou com formato diferente, confira as imagens e toque em **Interpretar com IA** para enviá-las ao Gemini pela integração já configurada no servidor. As imagens salvas entram na sincronização da casa. A leitura por IA requer internet e pode consumir a cota do projeto.
+
+Confira as abreviações antes de registrar. O nome original fica visível. É possível escolher um produto da despensa ou editar o nome de um produto novo. Ao confirmar, o app guarda a associação para a próxima nota. Se a embalagem tiver outro tamanho, confira também a unidade antes de vincular.
 
 Se a página não permitir copiar os itens, o formato não for reconhecido ou a nota for de outro estado, use **Fotografar** com o cupom inteiro e **Interpretar com IA**.
 

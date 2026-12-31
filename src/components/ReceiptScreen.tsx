@@ -3,7 +3,8 @@ import {
   ArrowLeft, Camera, CheckCircle2, Image as ImageIcon, Loader2,
   ScanBarcode, Trash2, WifiOff,
 } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { conflictingSize, readableName } from '../lib/receiptNames.ts';
 import { db, isReceiptAlreadyImported } from '../db/database.ts';
 import { importReceipt, receiptLineTotal } from '../db/checkout.ts';
 import { useOnlineStatus } from '../hooks/usePWA.ts';
@@ -45,6 +46,18 @@ export function ReceiptScreen({
   const isOnline = useOnlineStatus();
   const camRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const pdfRef = useRef<HTMLInputElement | null>(null);
+  const [openingPdf, setOpeningPdf] = useState(false);
+  const [returned] = useState(() => window.history.state?.receiptReturn?.expires > Date.now()
+    ? window.history.state.receiptReturn : null);
+  useEffect(() => {
+    const clear = () => {
+      if (window.history.state?.receiptReturn) window.history.replaceState({ ...window.history.state, receiptReturn: null }, '');
+    };
+    clear();
+    window.addEventListener('pageshow', clear);
+    return () => { window.removeEventListener('pageshow', clear); clear(); };
+  }, []);
 
   const [images, setImages] = useState<Array<{ mimeType: 'image/jpeg' | 'image/png' | 'image/webp'; dataUrl: string; base64: string }>>([]);
   const [processing, setProcessing] = useState(false);
@@ -53,11 +66,11 @@ export function ReceiptScreen({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
-  const [retryCode, setRetryCode] = useState('');
+  const [retryCode, setRetryCode] = useState<string>(returned?.code ?? '');
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasted, setPasted] = useState('');
   const [verification, setVerification] = useState(false);
-  const [destination, setDestination] = useState('');
+  const [destination, setDestination] = useState<string>(returned?.destination ?? '');
   const [saving, setSaving] = useState(false);
   const busy = useRef(false);
   const available = useLiveQuery(() => db.purchases
@@ -92,9 +105,14 @@ export function ReceiptScreen({
     return {
       ...data,
       items: data.items.map(it => {
-        const match = aliasMap.get(normalizeText(it.rawName)) || it.matchedProductId;
+        const suggested = readableName(it.rawName, it.suggestedProductName);
+        const known = aliasMap.get(normalizeText(it.rawName));
+        const match = products.find(p => p.id === (known || it.matchedProductId));
+        const mismatch = conflictingSize(it.rawName, match?.name ?? suggested);
         return {
-          ...it, matchedProductId: products.some(p => p.id === match) ? match : '',
+          ...it, matchedProductId: mismatch ? '' : match?.id ?? '',
+          suggestedProductName: conflictingSize(it.rawName, suggested) ? it.rawName : suggested,
+          confidence: mismatch ? 'low' as const : it.confidence,
           targetLocationId: locationId, include: true,
           totalPrice: receiptLineTotal(it),
         };
@@ -114,7 +132,8 @@ export function ReceiptScreen({
     let stored = Boolean(queued);
     try {
       const rec: ReceiptRecord = queued ?? {
-        id: createId('rec'), linkedPurchaseId, supermarketName: linked?.supermarketName ?? 'Cupom pendente',
+        id: createId('rec'), linkedPurchaseId, accessKey: readFiscalCode(retryCode)?.key,
+        supermarketName: linked?.supermarketName ?? 'Cupom pendente',
         status: 'pending_offline', createdAt: new Date().toISOString(),
         images: images.map(({ mimeType, dataUrl }) => ({ mimeType, dataUrl })),
       };
@@ -141,6 +160,10 @@ export function ReceiptScreen({
         const json = await res.json();
         if (!res.ok || !json?.receipt) {
           setErrorMsg(json?.error || 'Fotos salvas. Tente processar novamente.');
+          return;
+        }
+        if (rec.accessKey && rec.accessKey !== String(json.receipt.accessKey ?? '').replace(/\D/g, '')) {
+          setErrorMsg('A chave lida não confere com o QR Code. Confira o arquivo ou tente a leitura novamente.');
           return;
         }
         data = applyLearnedAliases(json.receipt as ParsedReceiptData);
@@ -213,6 +236,44 @@ export function ReceiptScreen({
     onToast('Nota do DF lida. Confira os itens e o total antes de registrar.', 'info');
   };
 
+  const importPdf = async (file: File) => {
+    if (processing || busy.current || !selectionValid) return;
+    setOpeningPdf(true);
+    setProcessing(true);
+    setErrorMsg(null);
+    try {
+      const { openReceiptPdf } = await import('../lib/receiptPdf.ts');
+      const result = await openReceiptPdf(file);
+      if (result.receipt) {
+        if (retryCode && readFiscalCode(retryCode)?.key !== result.receipt.accessKey) {
+          setErrorMsg('O PDF não corresponde ao QR Code. Confira a nota.');
+          return;
+        }
+        reviewFiscal(result.receipt);
+      } else if (result.images) {
+        setImages(result.images);
+        setPasteOpen(false);
+        onToast('PDF preparado. Confira as partes e toque em Interpretar com IA.', 'info');
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error && /^(Escolha|Nota muito|PDF muito)/.test(err.message)
+        ? err.message : 'Não consegui abrir o PDF. Use uma nota sem senha ou fotografe o cupom.');
+    } finally {
+      setProcessing(false);
+      setOpeningPdf(false);
+    }
+  };
+
+  const goToReceipt = (code: string) => {
+    const target = fiscalLink(code);
+    if (!target || !navigator.onLine || images.length || document.hidden || !pdfRef.current?.isConnected) return;
+    try {
+      window.history.replaceState({ ...window.history.state,
+        receiptReturn: { code, destination: selected, expires: Date.now() + 1800000 } }, '');
+      window.location.assign(target);
+    } catch { /* The explicit link remains available if navigation is blocked. */ }
+  };
+
   const readQr = async (code: string) => {
     setQrOpen(false);
     if (busy.current || !selectionValid) return;
@@ -244,7 +305,7 @@ export function ReceiptScreen({
       if (verificationRequired) {
         setRetryCode(code);
         setVerification(true);
-        setPasteOpen(true);
+        goToReceipt(code);
         return;
       }
       if (!response.ok) throw new Error();
@@ -252,6 +313,7 @@ export function ReceiptScreen({
       reviewFiscal(receipt);
     } catch {
       setRetryCode(code);
+      if (isOnline) goToReceipt(code);
       setErrorMsg(!isOnline ? 'Conecte-se para consultar a nota. Mantenha esta tela aberta ou salve fotos do cupom.'
         : 'Não consegui obter todos os itens da Receita do DF. Tente novamente ou use Fotografar para ler o cupom inteiro. Nenhuma compra foi salva.');
     } finally {
@@ -318,15 +380,25 @@ export function ReceiptScreen({
       {!reviewData ? (
         <div className="space-y-4">
           {lookingUp && <p role="status" className="text-sm flex items-center gap-2"><Loader2 className="animate-spin" size={18}/>Buscando itens na Receita do DF…</p>}
-          {retryCode && !verification && <button type="button" disabled={!isOnline || processing || !selectionValid}
+          {retryCode && !images.length && !verification && <button type="button" disabled={!isOnline || processing || !selectionValid}
             onClick={() => void readQr(retryCode)} className="p-3 rounded-xl border disabled:opacity-50">Consultar QR Code novamente</button>}
-          {retryCode && <section className="rounded-2xl border border-emerald-400 p-4 space-y-3 text-sm">
+          {retryCode && !images.length && <section className="rounded-2xl border border-emerald-400 p-4 space-y-3 text-sm">
             <h2 className="font-bold">{verification ? 'QR Code lido. A Receita do DF pediu uma verificação.' : 'Consultar diretamente na Receita do DF'}</h2>
-            <p>Abra a nota e faça a verificação no navegador. Na página dos produtos, toque e segure um texto, escolha <strong>Selecionar tudo → Copiar</strong> e volte para colar aqui.</p>
-            <a href={fiscalLink(retryCode)} target="_blank" rel="noopener noreferrer" onClick={() => setPasteOpen(true)}
+            <p>Faça a verificação e baixe o PDF da nota. Se necessário, use Imprimir → Salvar como PDF. Volte aqui e selecione o arquivo baixado.</p>
+            <a href={fiscalLink(retryCode)} target="_blank" rel="noopener noreferrer"
               className="block text-center rounded-xl bg-emerald-700 text-white font-semibold p-3">Abrir nota na Receita do DF ↗</a>
+            {!images.length && <button type="button" disabled={processing} className="p-2 underline" onClick={() => { setRetryCode(''); setErrorMsg(null); }}>Usar outra nota</button>}
           </section>}
-          {!lookingUp && (pasteOpen ? <section className="rounded-xl border p-3 space-y-2">
+          {!images.length && <section hidden={lookingUp} className="space-y-2">
+            <input type="file" accept="application/pdf,.pdf" className="hidden" ref={pdfRef}
+              onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void importPdf(file); }}/>
+            <button type="button" disabled={processing || !selectionValid}
+              onClick={() => pdfRef.current?.click()} className="w-full rounded-xl bg-emerald-700 text-white p-3 font-semibold disabled:opacity-50">
+              {openingPdf ? 'Preparando PDF…' : 'Importar PDF da nota'}
+            </button>
+            <p className="text-xs">Até 5 páginas e 15 MB. Tentamos ler o texto no aparelho. Se for uma imagem, você escolhe se quer enviar as páginas para a IA.</p>
+          </section>}
+          {!lookingUp && !images.length && (pasteOpen ? <section className="rounded-xl border p-3 space-y-2">
             <label className="block text-sm font-semibold">Colar nota da Receita do DF
               <textarea value={pasted} onChange={e => setPasted(e.target.value)} maxLength={150000}
                 className="mt-2 block p-3 w-full rounded-xl border bg-transparent text-base font-normal" rows={3}
@@ -393,7 +465,7 @@ export function ReceiptScreen({
               </button>
               <button
                 type="button"
-                disabled={processing}
+                disabled={processing || images.length > 0}
                 onClick={() => selectionValid ? setQrOpen(true) : onToast('Escolha uma compra antes de ler o QR Code.', 'warning')}
                 className="min-h-[48px] rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-2 cursor-pointer"
               >
