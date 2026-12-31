@@ -3,8 +3,8 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { db } from '../src/db/database.ts';
 import { importReceipt } from '../src/db/checkout.ts';
-import { readFiscalCode } from '../src/lib/nfce.ts';
-import { consultDF, parseDF } from '../server/nfce.ts';
+import { fiscalLink, readCopiedNote, readFiscalCode } from '../src/lib/nfce.ts';
+import { consultDF, parseDF, VerificationRequired } from '../server/nfce.ts';
 
 const key = '53260100000000000000650010000000011000000000';
 const link = 'http://www.fazenda.df.gov.br/nfce/qrcode?p=' + key + '|3|1';
@@ -16,6 +16,39 @@ const html = '<div id="u20">Mercado Teste</div><table>' +
   '<div>Emissão: 12/01/2026</div><div>Chave de acesso: ' + key.match(/.{4}/g).join(' ') + '</div>';
 
 after(() => db.close());
+
+test('CAPTCHA interrompe a consulta automática e usa link HTTPS do DF para verificação pessoal', async () => {
+  let calls = 0;
+  await assert.rejects(consultDF(link, async () => {
+    calls++;
+    return new Response(null, {status:302,headers:{Location:'/DecVisualizador/Nfce/Captcha'}});
+  }), VerificationRequired);
+  assert.equal(calls, 1);
+  const target = new URL(fiscalLink(link));
+  assert.equal(target.origin, 'https://www.fazenda.df.gov.br');
+  assert.equal(target.searchParams.get('p'), key + '|3|1');
+  assert.equal(fiscalLink('https://example.org/?p=' + key + '|3|1'), '');
+});
+
+const copied = [
+  'Loja de teste', 'CNPJ: 00.000.000/0000-00',
+  'Queijo (Cód: 1)', 'Qtde.: 0,500 UN: KG Vl. Unit.: 24,00', 'Vl. Total 12,00',
+  'Suco', '(Código: 2)', 'Qtd.: 2 UN: UN Vl. Unit.: 5,90 Vl. Total 11,80',
+  'Qtd. total de itens: 2', 'Valor a pagar R$: 22,80', 'Emissão: 12/01/2026',
+  'Chave de acesso:', key.match(/.{4}/g).join(' '),
+].join('\n');
+
+test('texto completo da nota após verificação preserva a chave, as quantidades e o total com desconto', () => {
+  const data = readCopiedNote(copied, key);
+  assert.equal(data.accessKey, key);
+  assert.equal(data.totalAmount, 22.80);
+  assert.equal(data.supermarketName, 'Loja de teste');
+  assert.deepEqual(data.items.map(r => [r.rawName, r.quantity, r.unit]), [['Queijo',0.5,'kg'],['Suco',2,'un']]);
+  assert.throws(() => readCopiedNote(copied, '1'.repeat(44)), /diferente/);
+  assert.throws(() => readCopiedNote(copied.replace('itens: 2','itens: 4')));
+  assert.throws(() => readCopiedNote(copied.replace('Suco','')));
+  assert.throws(() => readCopiedNote(copied.split('Chave de acesso')[0]));
+});
 
 test('DF aceita QR 2 e 3 e separa chave digitada da consulta', () => {
   assert.equal(readFiscalCode(link).key, key);

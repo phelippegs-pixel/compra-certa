@@ -26,7 +26,11 @@ Organize a despensa, monte a lista, compare ofertas e registre o que pagou no ca
 2. Toque em **QR Code**. Enquadre o código da NFC-e inteira na câmera, escolha uma foto do código ou cole o link fiscal completo. A chave de 44 dígitos digitada sozinha abre o lançamento manual.
 3. Confira produtos, associações com a despensa, unidades e total pago. Só confirme quando os valores estiverem corretos. A mesma chave não pode ser importada duas vezes.
 
-A leitura do QR acontece no aparelho. Para consultar os itens, o aplicativo envia o código ao servidor, que consulta o visualizador da Receita do Distrito Federal por HTTPS. Mantenha o link da nota em particular. Se o portal estiver indisponível, exigir verificação adicional ou devolver uma nota incompleta, use **Fotografar** com o cupom inteiro e **Interpretar com IA**. Essa alternativa também atende cupons de outros estados.
+A leitura do QR acontece no aparelho. Para consultar os itens, o aplicativo envia o código ao servidor, que consulta o visualizador da Receita do Distrito Federal por HTTPS. Mantenha o link da nota em particular.
+
+Se a Receita pedir uma verificação, toque em **Abrir nota na Receita do DF**, conclua a verificação no navegador e aguarde aparecerem os produtos. Toque e segure um texto na página, escolha **Selecionar tudo → Copiar** e volte ao aplicativo. Cole a página completa em **Colar nota da Receita do DF** e toque em **Conferir produtos**. O texto é processado no aparelho. Quando a consulta foi iniciada pelo QR, o app confere também se a chave é a mesma. A verificação no navegador não libera a consulta automática do servidor.
+
+Se a página não permitir copiar os itens, o formato não for reconhecido ou a nota for de outro estado, use **Fotografar** com o cupom inteiro e **Interpretar com IA**.
 
 ## Executar o projeto
 
