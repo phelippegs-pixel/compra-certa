@@ -150,6 +150,7 @@ export function ReceiptReview({ data, setData, products, linked, locationId, onC
                 onChange={e => editRow(idx, { include: e.target.checked })} />
               {item.rawName || 'Item ' + (idx + 1)}
             </label>
+            {item.rawName && item.suggestedProductName !== item.rawName && <p className="text-xs">Nome sugerido · {item.suggestedProductName}</p>}
             {item.confidence === 'low' && <p className={note}>Leitura incerta. Confira os valores e a associação.</p>}
             <select aria-label={'Produto da despensa ' + (idx + 1)} className={inputStyle} value={item.matchedProductId ?? ''}
               onChange={e => editRow(idx, { matchedProductId: e.target.value })}>

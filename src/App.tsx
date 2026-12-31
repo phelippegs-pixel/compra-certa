@@ -34,7 +34,8 @@ export default function App() {
   const isOnline = useOnlineStatus();
   const [ready, setReady] = useState(false);
   const [tab, setTab] = useState<NavTab>('home');
-  const [secondary, setSecondary] = useState<SecondaryView | null>(null);
+  const [secondary, setSecondary] = useState<SecondaryView | null>(() =>
+    window.history.state?.receiptReturn?.expires > Date.now() ? 'receipt' : null);
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
   const [compareProduct, setCompareProduct] = useState<Product | null>(null);
   const [historyProductId, setHistoryProductId] = useState<string | null>(null);
