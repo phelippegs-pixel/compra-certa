@@ -61,9 +61,23 @@ export function ReceiptScreen({
 
   const [images, setImages] = useState<Array<{ mimeType: 'image/jpeg' | 'image/png' | 'image/webp'; dataUrl: string; base64: string }>>([]);
   const [processing, setProcessing] = useState(false);
+  const [readingId, setReadingId] = useState('');
+  const [failedId, setFailedId] = useState('');
+  const [seconds, setSeconds] = useState(0);
+  const request = useRef<AbortController | null>(null);
+  const heading = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!readingId) return;
+    const start = Date.now();
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [readingId]);
   const [reviewData, setReviewData] = useState<ParsedReceiptData | null>(null);
   const [activeReceiptId, setActiveReceiptId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  useEffect(() => {
+    if (reviewData || errorMsg || readingId) heading.current?.scrollIntoView({block: 'start'});
+  }, [Boolean(reviewData), errorMsg, readingId]);
   const [qrOpen, setQrOpen] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
   const [retryCode, setRetryCode] = useState<string>(returned?.code ?? '');
@@ -130,6 +144,9 @@ export function ReceiptScreen({
     setProcessing(true);
     setErrorMsg(null);
     let stored = Boolean(queued);
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    setFailedId('');
     try {
       const rec: ReceiptRecord = queued ?? {
         id: createId('rec'), linkedPurchaseId, accessKey: readFiscalCode(retryCode)?.key,
@@ -149,7 +166,14 @@ export function ReceiptScreen({
         return;
       }
       if (!data) {
+        setSeconds(0);
+        setReadingId(rec.id);
+        setFailedId(rec.id);
+        const controller = new AbortController();
+        request.current = controller;
+        timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 180000);
         const res = await fetch('/api/receipts/parse', {
+          signal: controller.signal,
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -175,13 +199,19 @@ export function ReceiptScreen({
         });
       }
       setActiveReceiptId(rec.id);
-      setDestination(rec.linkedPurchaseId ?? (queued ? '' : newPurchase));
+      setDestination(rec.linkedPurchaseId ?? newPurchase);
+      setFailedId('');
       setReviewData(data);
     } catch {
-      setErrorMsg(stored
+      setErrorMsg(timedOut ? 'A leitura demorou mais de 3 minutos. O cupom continua salvo. Toque em Tentar novamente.'
+        : request.current?.signal.aborted ? 'Leitura interrompida. O cupom continua salvo e a compra não foi lançada.'
+        : stored
         ? 'Não foi possível ler o cupom. Confira os cupons salvos e tente novamente.'
         : 'Não foi possível salvar as fotos. Confira o espaço disponível neste aparelho.');
     } finally {
+      clearTimeout(timeout);
+      request.current = null;
+      setReadingId('');
       setProcessing(false);
       busy.current = false;
     }
@@ -340,7 +370,7 @@ export function ReceiptScreen({
   };
 
   return (
-    <div className="space-y-4 max-w-2xl mx-auto">
+    <div ref={heading} className="space-y-4 max-w-2xl mx-auto scroll-mt-20">
       <div className="flex items-center gap-3">
         <button
           type="button" disabled={saving}
@@ -372,6 +402,11 @@ export function ReceiptScreen({
               : 'Se já finalizou a lista, escolha a compra correspondente para evitar duplicar o estoque.'}
         </p>
       </section>
+      {readingId && <section className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950 space-y-2 text-sm">
+        <p role="status" className="flex gap-2 items-center font-semibold"><Loader2 size={18} className="animate-spin"/>Lendo os produtos com IA · {seconds} s</p>
+        <p>O cupom está salvo. Mantenha esta tela aberta até aparecer a revisão. A compra só será registrada após sua confirmação.</p>
+        <button type="button" onClick={() => request.current?.abort()} className="underline py-2">Interromper leitura e manter cupom</button>
+      </section>}
       {errorMsg && (
         <p role="alert" className="rounded-xl bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-700 dark:text-rose-300">
           {errorMsg}
@@ -389,7 +424,7 @@ export function ReceiptScreen({
               className="block text-center rounded-xl bg-emerald-700 text-white font-semibold p-3">Abrir nota na Receita do DF ↗</a>
             {!images.length && <button type="button" disabled={processing} className="p-2 underline" onClick={() => { setRetryCode(''); setErrorMsg(null); }}>Usar outra nota</button>}
           </section>}
-          {!images.length && <section hidden={lookingUp} className="space-y-2">
+          {!images.length && <section hidden={lookingUp || Boolean(readingId)} className="space-y-2">
             <input type="file" accept="application/pdf,.pdf" className="hidden" ref={pdfRef}
               onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void importPdf(file); }}/>
             <button type="button" disabled={processing || !selectionValid}
@@ -530,14 +565,19 @@ export function ReceiptScreen({
           {pending.length > 0 && (
             <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-3">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Cupons salvos neste aparelho ({pending.length})
+                Cupons aguardando conclusão ({pending.length})
               </h2>
               {pending.map(rec => {
                 const order = available?.find(p => p.id === rec.linkedPurchaseId);
                 return (
-                  <div key={rec.id} className="flex items-center justify-between gap-3 py-2 border-t border-slate-100 dark:border-slate-800">
-                    <div>
-                      <p className="text-sm font-medium">{rec.images.length} foto(s) · {formatDateBR(rec.createdAt)}</p>
+                  <div key={rec.id} className="flex flex-wrap items-center justify-between gap-3 py-2 border-t border-slate-100 dark:border-slate-800">
+                    <div className="min-w-0 grow">
+                      <p className="text-sm font-medium">{rec.images.length} {rec.images.length === 1 ? 'imagem' : 'imagens'} · {formatDateBR(rec.createdAt)}</p>
+                      <p className="text-xs mt-1">{rec.parsedData ? 'Confira os itens para concluir.' : readingId === rec.id ? 'Leitura em andamento…' : !isOnline ? 'Conecte-se à internet para processar.' : 'Salvo, ainda sem registro da compra.'}</p>
+                      {!!rec.images.length && <details className="text-sm mt-1">
+                        <summary className="cursor-pointer py-2 underline">Ver imagens salvas</summary>
+                        {rec.images.map((image, index) => <img key={index} loading="lazy" src={image.dataUrl} className="w-full max-w-md mt-2" alt={'Parte salva ' + (index + 1)}/>)}
+                      </details>}
                       {order && <p className="text-xs text-slate-500">{purchaseLabel(order)}</p>}
                     </div>
                     <div className="flex gap-1">
@@ -547,7 +587,7 @@ export function ReceiptScreen({
                         onClick={() => processImages(true, rec)}
                         className="min-h-[44px] rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white disabled:opacity-40 cursor-pointer"
                       >
-                        {rec.parsedData ? 'Revisar' : 'Processar'}
+                        {rec.parsedData ? 'Revisar' : readingId === rec.id ? 'Lendo…' : failedId === rec.id ? 'Tentar novamente' : 'Processar'}
                       </button>
                       <button
                         type="button" aria-label="Excluir cupom salvo" disabled={processing}
